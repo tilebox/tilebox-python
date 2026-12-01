@@ -12,7 +12,7 @@ def _protobuf_codec(python_type: type, message_type: type[Message]) -> Codec:
         return msgspec.json.decode(value.to_message().to_json(use_proto_field_name=True))
 
     def decode(value: dict[str, Any]) -> Any:
-        return python_type.from_message(message_type.from_json(msgspec.json.encode(value)))  # ty: ignore[unresolved-attribute]
+        return python_type.from_message(message_type.from_json(msgspec.json.encode(value)))  # ty: ignore[missing-attribute]
 
     return Codec(python_type, encode, decode, overrides_native=True)
 
@@ -26,12 +26,12 @@ def _decode_time_interval(time_interval_type: type, message_type: type[Message],
             start_exclusive=value.get("start_exclusive", False),
             end_inclusive=value.get("end_inclusive", False),
         )
-    return time_interval_type.from_message(message_type.from_json(msgspec.json.encode(value)))  # ty: ignore[unresolved-attribute]
+    return time_interval_type.from_message(message_type.from_json(msgspec.json.encode(value)))  # ty: ignore[missing-attribute]
 
 
 def register(registry: CodecRegistry, python_type: type) -> None:
-    from _tilebox.proto.tilebox.v1.query_pb import IDInterval as IDIntervalMessage  # noqa: PLC0415
-    from _tilebox.proto.tilebox.v1.query_pb import TimeInterval as TimeIntervalMessage  # noqa: PLC0415
+    from _tilebox.tilebox.v1.query_pb import IDInterval as IDIntervalMessage  # noqa: PLC0415
+    from _tilebox.tilebox.v1.query_pb import TimeInterval as TimeIntervalMessage  # noqa: PLC0415
     from tilebox.query import IDInterval, TimeInterval  # noqa: PLC0415
 
     registry.register(

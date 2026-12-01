@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from _tilebox.proto.tilebox.v1 import query_pb
+from _tilebox.tilebox.v1 import query_pb
 from _tilebox.uuid import uuid_message_to_optional_uuid, uuid_to_uuid_message
 
 

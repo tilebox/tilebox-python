@@ -7,7 +7,7 @@ from protobuf import Message, Registry
 from protobuf._codegen import file_desc
 from protobuf.wkt.google.protobuf import descriptor_pb, duration_pb, timestamp_pb
 
-from _tilebox.proto.tilebox.v1 import id_pb
+from _tilebox.tilebox.v1 import id_pb
 from tilebox.datasets.data.datasets import AnnotatedType
 from tilebox.datasets.stac.v1 import (
     asset_metadata_pb,

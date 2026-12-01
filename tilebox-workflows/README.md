@@ -127,16 +127,8 @@ releases Python's GIL. CPU-bound Python code still needs multiple runtime proces
 
 ## Reading automation objects
 
-Storage-event tasks can read objects from Amazon S3, Google Cloud Storage, Azure Blob Storage, or the local filesystem:
-
-```python
-content = self.trigger.storage.read(self.trigger.location)
-```
-
-The method returns bytes. Cloud reads use the credentials configured for the runner.
-
-On macOS, GCS or Azure CLI authentication can emit [gRPC fork diagnostics](https://github.com/grpc/grpc/issues/42293)
-even when a read succeeds. These messages alone do not indicate a failed read; do not downgrade gRPC to hide them.
+A storage-event task receives the location UUID in `self.trigger.storage_location_id` and the object key in
+`self.trigger.object_key`. When creating the automation, use the storage location's slug and a glob pattern.
 
 ## Documentation
 

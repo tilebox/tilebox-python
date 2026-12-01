@@ -31,7 +31,51 @@
 
 # Tilebox Storage
 
-Download satellite payload data for your [Tilebox datasets](https://pypi.org/project/tilebox-datasets/).
+Read dataset assets and access buckets, containers, or directories registered as Tilebox storage locations.
+
+## Saved storage locations
+
+Use `tilebox.storage.Client` with `TILEBOX_API_KEY` or pass `token=` explicitly.
+Address a saved location by slug. A storage-event task can instead pass the `UUID`
+in `self.trigger.storage_location_id` and the relative path in `self.trigger.object_key`.
+
+```python
+import obstore
+from tilebox.storage import Client
+
+with Client() as storage:
+    locations = storage.locations()
+    metadata = storage.location("scene-archive")
+    manifest = storage.read_bytes("scene-archive", "scene/manifest.json")
+    bucket = storage.open_obstore("scene-archive", access="read_write")
+    obstore.put(bucket, "scene/manifest-copy.json", manifest)
+```
+
+`open_obstore()` returns a native obstore store. Anonymous locations use unsigned requests;
+client-managed locations use the provider credentials on your machine. For Tilebox-managed
+credentials, the client requests a session and refreshes expiring credentials on demand.
+`access` defaults to `"read"`. The requested permission does not restrict an ambient or static
+credential's own permissions. Local directories must be accessible on the machine running Python.
+
+For AWS S3 locations with Requester Pays enabled, obstore signs requests with
+`x-amz-request-payer: requester`. AWS can charge the account whose credentials sign the request.
+Anonymous access cannot be used with Requester Pays.
+
+`read_bytes`, `iter_bytes`, and `download` accept either a dataset `Asset` or a location and
+object key. The async client also supports `open_geotiff` with either form. Use async obstore
+operations with stores opened by the async client so it can await credential renewal:
+
+```python
+import obstore
+from tilebox.storage.aio import Client
+
+
+async def load_manifest():
+    async with Client() as storage:
+        bucket = await storage.open_obstore("scene-archive")
+        result = await obstore.get_async(bucket, "scene/manifest.json")
+        return bytes(await result.bytes_async())
+```
 
 ## Quickstart
 

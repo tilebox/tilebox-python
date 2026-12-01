@@ -1,16 +1,17 @@
 import json
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, assert_type
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import numpy as np
 import obstore
@@ -18,6 +19,7 @@ import pytest
 import xarray as xr
 from obstore.store import AzureStore, GCSStore, HTTPStore, LocalStore, S3Store
 
+from tilebox import storage
 from tilebox.datasets.assets import AssetCollection
 from tilebox.datasets.assets.assets import Asset, AssetLocation
 from tilebox.datasets.stac.v1.asset_pb import Assets
@@ -27,6 +29,7 @@ from tilebox.datasets.stac.v1.authentication_pb import (
     KnownAuthenticationType,
 )
 from tilebox.datasets.stac.v1.storage_pb import KnownStorageType, Storage, StorageScheme
+from tilebox.storage import aio
 from tilebox.storage.aio import AssetAccessPolicy, Client
 
 if TYPE_CHECKING:
@@ -132,12 +135,13 @@ def test_resolve_real_catalog_assets(
             assert resolved.store.config[key] == value
 
 
-def test_new_aio_api_does_not_introduce_root_client_or_eager_geotiff_import() -> None:
+def test_client_facades_import_without_rpc_configuration_or_geotiff(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TILEBOX_API_URL", "unix:///unused")
     code = (
         "import sys\n"
         "import tilebox.storage as storage\n"
-        "assert not hasattr(storage, 'Client')\n"
         "from tilebox.storage.aio import Client, download, iter_bytes, open_geotiff, read_bytes\n"
+        "assert storage.Client is not Client\n"
         "assert Client and download and iter_bytes and open_geotiff and read_bytes\n"
         "assert 'async_geotiff' not in sys.modules\n"
     )
@@ -365,7 +369,7 @@ async def test_read_stream_and_atomic_download(tmp_path: Path) -> None:
     asset = _asset(AssetLocation(source.as_uri()))
     client = Client()
 
-    assert await client.read_bytes(asset) == b"asset contents"
+    assert await client.read_bytes(asset, max_bytes=len(b"asset contents")) == b"asset contents"
     with pytest.raises(ValueError, match="max_bytes=5"):
         await client.read_bytes(asset, max_bytes=5)
     assert b"".join([chunk async for chunk in client.iter_bytes(asset)]) == b"asset contents"
@@ -403,3 +407,62 @@ async def test_open_geotiff_rejects_incompatible_media_type() -> None:
     asset = _asset(AssetLocation("file:///tmp/data.json"), media_type="application/json")
     with pytest.raises(ValueError, match="not compatible"):
         await Client().open_geotiff(asset)
+
+
+def test_native_sync_asset_helpers(tmp_path: Path) -> None:
+    source = tmp_path / "data.bin"
+    source.write_bytes(b"payload")
+    asset = _asset(AssetLocation(source.as_uri()))
+    destination = tmp_path / "nested" / "copy.bin"
+    with storage.Client() as client:
+        assert assert_type(client.read_bytes(asset=asset, max_bytes=len(b"payload")), bytes) == b"payload"
+        assert b"".join(assert_type(client.iter_bytes(asset=asset), Iterator[bytes])) == b"payload"
+        assert assert_type(client.download(asset=asset, destination=destination), Path) == destination
+        assert client.resolve(asset).href == source.as_uri()
+        with pytest.raises(ValueError, match="max_bytes=2"):
+            client.read_bytes(asset, max_bytes=2)
+        with pytest.raises(FileExistsError):
+            client.download(asset, destination)
+        source.unlink()
+        with pytest.raises(FileNotFoundError):
+            client.download(asset, destination, overwrite=True)
+    assert destination.read_bytes() == b"payload"
+    assert list(destination.parent.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize("location", ["my-bucket", UUID(int=42)])
+def test_sync_location_helpers(location: str | UUID, tmp_path: Path) -> None:
+    (tmp_path / "file").write_bytes(b"hello")
+    target = tmp_path / "copy"
+    with storage.Client() as client, patch.object(client, "open_obstore", return_value=LocalStore(tmp_path)) as lookup:
+        assert assert_type(client.read_bytes(location, "file"), bytes) == b"hello"
+        assert b"".join(assert_type(client.iter_bytes(location, "file"), Iterator[bytes])) == b"hello"
+        assert assert_type(client.download(location, "file", destination=target), Path) == target
+        assert target.read_bytes() == b"hello"
+        lookup.assert_called_with(location)
+        lookup.reset_mock()
+        with pytest.raises(ValueError, match="bucket-relative"):
+            client.read_bytes(location, "/file")
+        lookup.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("location", ["my-bucket", UUID(int=42)])
+async def test_async_location_helpers(location: str | UUID, tmp_path: Path) -> None:
+    source = tmp_path / "file"
+    source.write_bytes(b"hello")
+    target = tmp_path / "copy"
+    asset = _asset(AssetLocation(source.as_uri()))
+    assert assert_type(await aio.read_bytes(asset=asset), bytes) == b"hello"
+    assert assert_type(await aio.download(asset=asset, destination=target), Path) == target
+    store = LocalStore(tmp_path)
+    async with Client() as client:
+        with patch.object(client, "open_obstore", return_value=store) as lookup:
+            assert assert_type(await client.read_bytes(location, "file"), bytes) == b"hello"
+            chunks = assert_type(client.iter_bytes(location, "file"), AsyncIterator[bytes])
+            assert b"".join([chunk async for chunk in chunks]) == b"hello"
+            assert assert_type(await client.download(location, "file", target, overwrite=True), Path) == target
+            with patch("async_geotiff.GeoTIFF.open", new_callable=AsyncMock) as opened:
+                await client.open_geotiff(location, "file")
+                opened.assert_awaited_once_with("file", store=store, prefetch=32768, multiplier=2.0)
+            lookup.assert_awaited_with(location)

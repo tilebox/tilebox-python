@@ -152,6 +152,8 @@ def _cloud_store(class_name: str, spec: StoreSpec) -> "ObjectStore":
     options["skip_signature"] = spec.credential_provider is None
     if spec.credential_provider is not None:
         options["credential_provider"] = spec.credential_provider
+    elif spec.backend == "gcs":
+        options["bearer_token"] = ""  # An unsigned read does not need application-default credentials.
     return getattr(store, class_name)(spec.root, **options)
 
 

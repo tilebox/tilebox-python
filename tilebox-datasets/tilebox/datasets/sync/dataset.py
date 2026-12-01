@@ -13,7 +13,7 @@ from _tilebox.concurrency import concurrent_producer_consumer
 from _tilebox.errors import ArgumentError, NotFoundError
 from _tilebox.pagination import Pagination as PaginationProtocol
 from _tilebox.pagination import paginated_request
-from _tilebox.proto.tilebox.v1.id_pb import ID
+from _tilebox.tilebox.v1.id_pb import ID
 from tilebox.datasets.data.collection import Collection, CollectionInfo
 from tilebox.datasets.data.data_access import (
     QueryFilters,

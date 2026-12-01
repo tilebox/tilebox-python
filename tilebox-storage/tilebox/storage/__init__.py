@@ -2,6 +2,8 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from tilebox.storage._locations import StorageLocation
+    from tilebox.storage._objects import AssetAccessPolicy, ResolvedAsset
     from tilebox.storage._sync import (
         ASFStorageClient,
         CopernicusStorageClient,
@@ -9,11 +11,16 @@ if TYPE_CHECKING:
         UmbraStorageClient,
         USGSLandsatStorageClient,
     )
+    from tilebox.storage.sync import Client
 
 __all__ = [
     "ASFStorageClient",
+    "AssetAccessPolicy",
+    "Client",
     "CopernicusStorageClient",
     "LocalFileSystemStorageClient",
+    "ResolvedAsset",
+    "StorageLocation",
     "USGSLandsatStorageClient",
     "UmbraStorageClient",
 ]
@@ -23,7 +30,16 @@ def __getattr__(name: str) -> Any:
     if name not in __all__:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None
 
-    storage_client = getattr(import_module("tilebox.storage._sync"), name)
+    match name:
+        case "Client":
+            module = "tilebox.storage.sync"
+        case "AssetAccessPolicy" | "ResolvedAsset":
+            module = "tilebox.storage._objects"
+        case "StorageLocation":
+            module = "tilebox.storage._locations"
+        case _:
+            module = "tilebox.storage._sync"
+    storage_client = getattr(import_module(module), name)
     # Cache the resolved export so subsequent access uses normal module lookup instead of calling __getattr__ again.
     globals()[name] = storage_client
     return storage_client

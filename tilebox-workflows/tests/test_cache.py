@@ -1,13 +1,20 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from typing import assert_type
 from unittest.mock import MagicMock, patch
 
 import boto3
+import obstore
 import pytest
 from _pytest.fixtures import SubRequest
+from botocore.credentials import RefreshableCredentials
+from botocore.exceptions import ClientError
+from botocore.stub import Stubber
 from obstore.exceptions import GenericError
-from obstore.store import LocalStore, MemoryStore
+from obstore.store import LocalStore, MemoryStore, S3Store
 
 from tilebox.workflows.cache import (
     AmazonS3Cache,
@@ -323,3 +330,102 @@ def test_items(cache: JobCache) -> None:
     cache["c"] = b"d"
 
     assert sorted(cache.items()) == [("a", b"b"), ("c", b"d")]
+
+
+@pytest.mark.parametrize("forbidden", [False, True])
+def test_s3_region_discovery(forbidden: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Bucket-only stores discover the region once, including when HeadBucket denies listing permission.
+    client = boto3.Session(
+        aws_access_key_id="test-key",
+        aws_secret_access_key="test-secret",  # noqa: S106
+        region_name="us-east-1",
+    ).client("s3")
+    session = MagicMock(region_name=None)
+    session.client.return_value = client
+    monkeypatch.setattr(boto3, "DEFAULT_SESSION", session)
+    metadata = {"HTTPHeaders": {"x-amz-bucket-region": "eu-west-2"}}
+    with Stubber(client) as stub:
+        if forbidden:
+            stub.add_client_error(
+                "head_bucket",
+                "403",
+                http_status_code=403,
+                response_meta=metadata,
+                expected_params={"Bucket": "source-bucket"},
+            )
+        else:
+            stub.add_response("head_bucket", {"ResponseMetadata": metadata}, {"Bucket": "source-bucket"})
+        root = AmazonS3Cache("source-bucket")
+        store = root.store
+        assert root.group("nested").store is store
+        stub.assert_no_pending_responses()
+    assert store.config["region"] == "eu-west-2"
+    session.client.assert_called_once_with("s3")
+
+
+def test_s3_region_discovery_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Discovery errors without a bucket-region header propagate instead of using the session region.
+    session = MagicMock(region_name="us-east-1")
+    monkeypatch.setattr(boto3, "DEFAULT_SESSION", session)
+    error = ClientError({"Error": {"Code": "AccessDenied"}}, "HeadBucket")
+    session.client.return_value.head_bucket.side_effect = error
+    with pytest.raises(ClientError) as raised:
+        AmazonS3Cache("source-bucket")
+    assert raised.value is error
+
+
+def test_s3_temporary_credentials_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Real signed requests use refreshed credentials after a short session expires, without recreating the store.
+    now = datetime.now(UTC)
+    refresh = MagicMock(
+        return_value={
+            "access_key": "refreshed-key",
+            "secret_key": "secret",
+            "token": "new-token",
+            "expiry_time": (now + timedelta(hours=1)).isoformat(),
+        }
+    )
+    credentials = RefreshableCredentials(
+        "initial-key",
+        "secret",
+        "initial-token",
+        now + timedelta(minutes=16),
+        refresh_using=refresh,
+        method="test",
+        time_fetcher=lambda: now,
+    )
+    session = MagicMock(region_name="us-east-1")
+    session.get_credentials.return_value = credentials
+    monkeypatch.setattr(boto3, "DEFAULT_SESSION", session)
+    authorizations: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            authorizations.append(self.headers["Authorization"])
+            self.send_response(200)
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"data")
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            constructor = partial(S3Store, endpoint=f"http://127.0.0.1:{server.server_port}", allow_http=True)
+            with patch("obstore.store.S3Store", side_effect=constructor):
+                store = AmazonS3Cache("bucket", region="eu-west-2").store
+            assert obstore.get(store, "key").bytes() == b"data"
+            refresh.assert_not_called()
+            now += timedelta(minutes=17)
+            assert obstore.get(store, "key").bytes() == b"data"
+            refresh.assert_called_once()
+        finally:
+            server.shutdown()
+            thread.join()
+    assert len(authorizations) == 2
+    assert "Credential=initial-key/" in authorizations[0]
+    assert "Credential=refreshed-key/" in authorizations[1]
+    assert all("/eu-west-2/s3/" in authorization for authorization in authorizations)

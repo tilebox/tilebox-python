@@ -230,7 +230,7 @@ def _get_task_identifier(task_class: type) -> UnboundTaskIdentifier:
     class_name = task_class.__name__
     if hasattr(task_class, "identifier"):  # if the task class has an identifier method, we use that
         try:
-            name, version = task_class.identifier()  # ty: ignore[call-non-callable]
+            name, version = task_class.identifier()  # ty: ignore[not-callable]
         except TypeError as err:
             raise ValueError(
                 f"Failed to invoke {class_name}.identifier(). Is it a staticmethod or classmethod without parameters?"

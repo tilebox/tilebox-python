@@ -10,7 +10,7 @@ from pandas.core.tools.datetimes import DatetimeScalar
 from protobuf.wkt.google.protobuf.timestamp_pb import Timestamp
 from tests.query.time_interval import datetime_scalars, time_intervals
 
-from _tilebox.proto.tilebox.v1 import query_pb
+from _tilebox.tilebox.v1 import query_pb
 from tilebox.datasets.query.time_interval import (
     _SMALLEST_POSSIBLE_TIMEDELTA,
     TimeInterval,

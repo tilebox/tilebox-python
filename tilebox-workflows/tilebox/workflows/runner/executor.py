@@ -4,13 +4,11 @@ import asyncio
 import inspect
 import json
 import logging
-from collections.abc import Awaitable, Callable, Generator, Iterator, MutableMapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import copy_context
-from threading import RLock
-from typing import TYPE_CHECKING, cast
-from uuid import UUID
+from typing import cast
 from warnings import warn
 
 from opentelemetry.trace.status import StatusCode
@@ -20,7 +18,6 @@ from tilebox.workflows.data import (
     ComputedTask,
     FailedTask,
     ProgressIndicator,
-    StorageLocation,
     Task,
 )
 from tilebox.workflows.observability._logging import StructuredLogger
@@ -35,9 +32,6 @@ from tilebox.workflows.task import (
 )
 from tilebox.workflows.task import ExecutionContext as ExecutionContextBase
 from tilebox.workflows.task import Task as TaskInstance
-
-if TYPE_CHECKING:
-    from tilebox.workflows.client import Client
 
 _MAX_TASK_PROGRESS_INDICATORS = 1000
 
@@ -242,50 +236,6 @@ class ExecutionContext(ExecutionContextBase):
         if self._executor is None:
             return NoopWorkflowTracer()
         return self._executor.tracer
-
-
-class LazyStorageLocations(MutableMapping[UUID, StorageLocation]):
-    def __init__(self, client: Client, runner_context: RunnerContext) -> None:
-        self._client = client
-        self._runner_context = runner_context
-        self._locations: dict[UUID, StorageLocation] = {}
-        self._loaded = False
-        self._lock = RLock()
-
-    def _load(self) -> None:
-        with self._lock:
-            if self._loaded:
-                return
-            self._locations = {
-                location.id: location._with_runner_context(self._runner_context)  # noqa: SLF001
-                for location in self._client.storage_locations().all()
-            }
-            self._loaded = True
-
-    def __getitem__(self, key: UUID) -> StorageLocation:
-        with self._lock:
-            self._load()
-            return self._locations[key]
-
-    def __setitem__(self, key: UUID, value: StorageLocation) -> None:
-        with self._lock:
-            self._load()
-            self._locations[key] = value
-
-    def __delitem__(self, key: UUID) -> None:
-        with self._lock:
-            self._load()
-            del self._locations[key]
-
-    def __iter__(self) -> Iterator[UUID]:
-        with self._lock:
-            self._load()
-            return iter(tuple(self._locations))
-
-    def __len__(self) -> int:
-        with self._lock:
-            self._load()
-            return len(self._locations)
 
 
 def _finalize_mutable_progress_trackers(

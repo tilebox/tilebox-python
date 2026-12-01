@@ -7,15 +7,17 @@ plugins:
     opt:
       - init_files=false
       - map_imports=datasets/**:tilebox
+      - map_imports=workflows/v1/storage_*:_tilebox
       - map_imports=workflows/**:tilebox
-      - map_imports=tilebox/**:_tilebox.proto
+      - map_imports=tilebox/**:_tilebox
       - map_imports=opentelemetry/**:tilebox.workflows._otel
   - local: [uv, tool, run, --from, protoc-gen-connectrpc==0.13.0, --with, protobuf-py==0.7.0, protoc-gen-connectrpc]
     out: .
     opt:
       - map_imports=datasets/**:tilebox
+      - map_imports=workflows/v1/storage_*:_tilebox
       - map_imports=workflows/**:tilebox
-      - map_imports=tilebox/**:_tilebox.proto
+      - map_imports=tilebox/**:_tilebox
       - map_imports=opentelemetry/**:tilebox.workflows._otel
 inputs:
   # For local schema development, replace module with directory: ../api.

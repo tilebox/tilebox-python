@@ -103,10 +103,10 @@ class Field:
 
     __hash__ = None
 
-    def __eq__(self, value: object) -> Expression:  # ty: ignore[invalid-method-override]
+    def __eq__(self, value: object) -> Expression:  # ty: ignore[incompatible-method-override]
         return self._comparison(data_access_pb.FieldComparisonOperator.EQUAL, value)
 
-    def __ne__(self, value: object) -> Expression:  # ty: ignore[invalid-method-override]
+    def __ne__(self, value: object) -> Expression:  # ty: ignore[incompatible-method-override]
         return self._comparison(data_access_pb.FieldComparisonOperator.NOT_EQUAL, value)
 
     def __lt__(self, value: _QueryScalar) -> Expression:

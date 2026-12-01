@@ -76,7 +76,8 @@ defined in [Tilebox API](https://buf.build/tilebox/api). `buf.gen.yaml` defines 
 
 The script generates into a temporary directory, strips trailing whitespace with Ruff, and replaces the generated
 modules in each package. API types live in `tilebox.datasets.v1`, `tilebox.datasets.stac.v1`, and `tilebox.workflows.v1`;
-shared generated types live in `_tilebox.proto.tilebox.v1`. Workflows bundles its API telemetry types privately under
+shared generated types live in `_tilebox.tilebox.v1` and `_tilebox.workflows.v1`. The storage RPC client lives in
+`tilebox.storage.v1`. Workflows bundles its API telemetry types privately under
 `tilebox.workflows._otel`. The OpenTelemetry SDK and exporters continue to use their own generated types.
 
 ## Releasing and deploying a new version

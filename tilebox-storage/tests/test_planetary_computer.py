@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -26,6 +27,7 @@ from tilebox.datasets.stac.v1.authentication_pb import (
     SignedURLFlow,
 )
 from tilebox.datasets.stac.v1.storage_pb import KnownStorageType, StorageScheme
+from tilebox.storage import Client as SyncClient
 from tilebox.storage.aio import Client
 
 
@@ -215,6 +217,16 @@ def pc_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[dict[
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_blocking_asset_reads_refresh_credentials(pc_server: dict[str, Any]) -> None:
+    with SyncClient() as client:
+        pc_server["ttl"] = 60
+        asset = _asset(path="scene/red.tif")
+        assert client.read_bytes(asset) == b"/modis-061-cogs/scene/red.tif"
+        time.sleep(0.15)  # obstore reuses credentials for at least 100 ms.
+        assert client.read_bytes(asset) == b"/modis-061-cogs/scene/red.tif"
+    assert [query["sig"] for query in pc_server["blob_queries"]] == [["token1"], ["token2"]]
 
 
 @pytest.mark.asyncio

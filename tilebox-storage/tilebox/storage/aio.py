@@ -17,15 +17,6 @@ import anyio
 from aiofile import async_open
 
 from _tilebox.aio.concurrency import async_producer_consumer
-from tilebox.storage.client import (
-    AssetAccessPolicy,
-    Client,
-    ResolvedAsset,
-    download,
-    iter_bytes,
-    open_geotiff,
-    read_bytes,
-)
 from tilebox.storage.granule import (
     ASFStorageGranule,
     CopernicusStorageGranule,
@@ -44,6 +35,7 @@ __all__ = [
     "LocalFileSystemStorageClient",
     "ResolvedAsset",
     "StorageClient",
+    "StorageLocation",
     "USGSLandsatStorageClient",
     "UmbraStorageClient",
     "download",
@@ -59,11 +51,32 @@ if TYPE_CHECKING:
     import xarray as xr
     from obstore.store import GCSStore, LocalStore, S3Store
 
+    from tilebox.storage._locations import StorageLocation
+    from tilebox.storage.client import (
+        AssetAccessPolicy,
+        Client,
+        ResolvedAsset,
+        download,
+        iter_bytes,
+        open_geotiff,
+        read_bytes,
+    )
+
     ObjectStore: TypeAlias = S3Store | LocalStore | GCSStore
 
 
 def __getattr__(name: str) -> Any:
     match name:
+        case (
+            "AssetAccessPolicy" | "Client" | "ResolvedAsset" | "download" | "iter_bytes" | "open_geotiff" | "read_bytes"
+        ):
+            from tilebox.storage import client  # noqa: PLC0415
+
+            value = getattr(client, name)
+        case "StorageLocation":
+            from tilebox.storage._locations import StorageLocation  # noqa: PLC0415
+
+            value = StorageLocation
         case "S3Store":
             from obstore.store import S3Store  # noqa: PLC0415
 

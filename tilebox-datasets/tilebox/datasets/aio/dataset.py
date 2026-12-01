@@ -13,7 +13,7 @@ from _tilebox.aio.pagination import Pagination as PaginationProtocol
 from _tilebox.aio.pagination import paginated_request
 from _tilebox.client import AsyncConnection
 from _tilebox.errors import ArgumentError, NotFoundError
-from _tilebox.proto.tilebox.v1.id_pb import ID
+from _tilebox.tilebox.v1.id_pb import ID
 from tilebox.datasets.aio.pagination import with_progressbar, with_time_progress_callback, with_time_progressbar
 from tilebox.datasets.data.collection import Collection, CollectionInfo
 from tilebox.datasets.data.data_access import (

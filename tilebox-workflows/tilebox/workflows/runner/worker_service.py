@@ -18,7 +18,7 @@ from tilebox.workflows.data import Cluster, ComputedTask, FailedTask, Task
 from tilebox.workflows.observability._log_stream import _LogQueue
 from tilebox.workflows.observability._logging import logger
 from tilebox.workflows.observability.logging import initialize_logging
-from tilebox.workflows.runner.executor import LazyStorageLocations, TaskExecutor
+from tilebox.workflows.runner.executor import TaskExecutor
 from tilebox.workflows.runner.runner import Runner
 from tilebox.workflows.task import RunnerContext
 from tilebox.workflows.v1 import core_pb, worker_pb
@@ -139,7 +139,6 @@ class WorkerServiceServicer(WorkerService):
 
         context_type = runner.context or RunnerContext
         runner_context = context_type(tracer)
-        runner_context.storage_locations = LazyStorageLocations(client, runner_context)
 
         self._executor = TaskExecutor(
             runner,

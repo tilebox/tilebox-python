@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `tilebox-datasets`: Omit `temporal_extent` to query all time, or pass `(None, end)` or `(start, None)` for a one-sided range.
+- `tilebox-storage`: Open a saved location by slug as a native obstore store with `Client.open_obstore()`
+  in the blocking or async client. Both clients can read, stream, or download a dataset asset or a
+  saved location's object. Tilebox-managed expiring credentials refresh on demand. Signed AWS S3
+  requests honor the location's Requester Pays configuration.
+
+### Changed
+
+- `tilebox-workflows`: Use `tilebox.storage.Client` for storage location discovery and access.
+  Installing `tilebox-workflows` now also installs `tilebox-storage`.
+- Configure storage-event automations by location slug. In triggered tasks, pass
+  `self.trigger.storage_location_id` (a UUID) and `self.trigger.object_key` to the storage client.
 
 ## [0.69.0] - 2026-11-09
 

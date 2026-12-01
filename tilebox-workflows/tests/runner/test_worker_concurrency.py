@@ -19,7 +19,6 @@ from tilebox.workflows.data import ExecutionStats, Job, JobState, RunnerContext,
 from tilebox.workflows.data import Task as TaskData
 from tilebox.workflows.observability._logging import StructuredLogger
 from tilebox.workflows.observability.tracing import NoopWorkflowTracer
-from tilebox.workflows.runner.executor import LazyStorageLocations
 from tilebox.workflows.runner.worker_server import WorkerServer
 from tilebox.workflows.task import TaskMeta
 from tilebox.workflows.v1 import core_pb, worker_pb
@@ -117,7 +116,7 @@ def test_worker_executes_tasks_concurrently_with_isolated_execution_state(
     assert sorted(cache.group(str(job.id)).items()) == [("first", b"first"), ("second", b"second")]
 
     log_attributes = [
-        record.tilebox_structured_log_attributes  # ty: ignore[unresolved-attribute]
+        record.tilebox_structured_log_attributes  # ty: ignore[missing-attribute]
         for record in caplog.records
         if record.message == "Concurrent task executing"
     ]
@@ -229,46 +228,6 @@ def test_worker_preserves_execution_scope_across_concurrent_descendants(  # noqa
         finally:
             server.shutdown()
             server.wait()
-
-
-def test_lazy_storage_locations_are_loaded_once_during_concurrent_access() -> None:
-    storage_location = MagicMock()
-    storage_location.id = UUID(int=1)
-    storage_location._with_runner_context.return_value = storage_location
-
-    load_started = threading.Event()
-    release_load = threading.Event()
-
-    def storage_locations() -> list[MagicMock]:
-        load_started.set()
-        release_load.wait(timeout=5)
-        return [storage_location]
-
-    client = MagicMock()
-    client.storage_locations.return_value.all.side_effect = storage_locations
-    locations = LazyStorageLocations(client, RunnerContext())
-
-    first = threading.Thread(target=len, args=(locations,))
-    first.start()
-    assert load_started.wait(timeout=5)
-
-    second_access_started = threading.Event()
-
-    def read_locations() -> None:
-        second_access_started.set()
-        len(locations)
-
-    second = threading.Thread(target=read_locations)
-    second.start()
-    assert second_access_started.wait(timeout=5)
-    release_load.set()
-    first.join(timeout=5)
-    second.join(timeout=5)
-
-    assert not first.is_alive()
-    assert not second.is_alive()
-    client.storage_locations.return_value.all.assert_called_once_with()
-    assert list(locations) == [storage_location.id]
 
 
 def _job() -> Job:

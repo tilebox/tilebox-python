@@ -5,7 +5,7 @@ from collections.abc import Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from tilebox.storage.aio import ASFStorageClient as _ASFStorageClient
 from tilebox.storage.aio import CopernicusStorageClient as _CopernicusStorageClient
@@ -38,7 +38,7 @@ def _run(coroutine: Coroutine[Any, Any, _T]) -> _T:
 
     # A synchronous caller blocks its own loop. Use a separate thread, preserving tracing and logging context.
     with ThreadPoolExecutor(max_workers=1) as executor:
-        return cast(_T, executor.submit(copy_context().run, asyncio.run, coroutine).result())
+        return executor.submit(copy_context().run, asyncio.run, coroutine).result()
 
 
 class ASFStorageClient:

@@ -23,7 +23,6 @@ def test_client_closes_connection() -> None:
         ("clusters", "/workflows.v1.WorkflowsService/GetCluster", "missing"),
         ("workflows", "/workflows.v1.WorkflowsService/GetWorkflow", "missing"),
         ("automations", "/workflows.v1.AutomationService/GetAutomation", UUID(int=1)),
-        ("storage_locations", "/workflows.v1.StorageLocationService/GetStorageLocation", UUID(int=1)),
     ],
 )
 def test_public_clients_translate_connect_errors(

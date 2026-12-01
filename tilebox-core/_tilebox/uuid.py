@@ -2,7 +2,7 @@
 from typing import Protocol
 from uuid import UUID
 
-from _tilebox.proto.tilebox.v1 import id_pb
+from _tilebox.tilebox.v1 import id_pb
 
 _NIL_UUID = UUID(int=0)
 

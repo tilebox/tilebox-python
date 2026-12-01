@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Self, TypeAlias
 
-from _tilebox.proto.tilebox.v1 import query_pb
+from _tilebox.tilebox.v1 import query_pb
 from _tilebox.time import _convert_to_datetime, datetime_to_timestamp, timestamp_to_datetime
 
 if TYPE_CHECKING:

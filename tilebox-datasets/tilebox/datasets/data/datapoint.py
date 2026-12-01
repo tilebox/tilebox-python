@@ -5,7 +5,7 @@ from uuid import UUID
 
 from protobuf import Message
 
-from _tilebox.proto.tilebox.v1 import id_pb
+from _tilebox.tilebox.v1 import id_pb
 from tilebox.datasets.query.pagination import Pagination
 from tilebox.datasets.query.time_interval import timestamp_to_datetime
 from tilebox.datasets.uuid import uuid_message_to_uuid

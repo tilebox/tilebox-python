@@ -21,7 +21,8 @@ classifiers = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "tilebox-core>=0.68.0",
+    "tilebox-core>=0.69.0.post1.dev0",
+    "tilebox-storage>=0.69.0.post1.dev0",
     "uvicorn>=0.35",
     "google-auth[requests]>=2.29",
     "azure-identity>=1.23",

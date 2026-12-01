@@ -1,14 +1,16 @@
 import contextlib
+import os
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from copy import copy
+from datetime import timedelta
 from pathlib import Path
 from pathlib import PurePosixPath as ObjectPath
 from threading import RLock
 from typing import TYPE_CHECKING, Any, Self
 
 if TYPE_CHECKING:
-    from obstore.store import ObjectStore
+    from obstore.store import AzureStore, ObjectStore, S3Store
 else:
     ObjectStore = Any
 
@@ -291,7 +293,6 @@ class AmazonS3Cache(ObstoreCache):
             prefix: A path prefix to append to all objects stored in the cache. Defaults to "jobs".
             region: The bucket region. If omitted, discover it with HeadBucket.
         """
-        from tilebox.workflows.data import _s3_storage_client  # noqa: PLC0415
 
         super().__init__(_s3_storage_client(bucket, region), prefix)
 
@@ -306,6 +307,51 @@ class AzureBlobCache(ObstoreCache):
             container: The Azure Blob Storage container name.
             prefix: A path prefix for cached objects. Defaults to "jobs".
         """
-        from tilebox.workflows.data import _azure_storage_client  # noqa: PLC0415
 
         super().__init__(_azure_storage_client(account_name, container), prefix)
+
+
+def _s3_storage_client(bucket: str, region: str | None = None) -> "S3Store":
+    import boto3  # noqa: PLC0415
+    from botocore.exceptions import ClientError  # noqa: PLC0415
+    from obstore.auth.boto3 import Boto3CredentialProvider  # noqa: PLC0415
+    from obstore.store import S3Store  # noqa: PLC0415
+
+    session = boto3.DEFAULT_SESSION or boto3.Session()
+    if not region:
+        with contextlib.closing(session.client("s3")) as client:
+            try:
+                response = client.head_bucket(Bucket=bucket)
+            except ClientError as error:
+                region = error.response.get("ResponseMetadata", {}).get("HTTPHeaders", {}).get("x-amz-bucket-region")
+                if not region:
+                    raise
+            else:
+                region = response.get("BucketRegion") or response.get("ResponseMetadata", {}).get(
+                    "HTTPHeaders", {}
+                ).get("x-amz-bucket-region")
+        if not region:
+            raise ValueError(f"S3 did not return a region for bucket {bucket!r}")
+    return S3Store(
+        bucket, region=region, credential_provider=Boto3CredentialProvider(session=session, ttl=timedelta(0))
+    )
+
+
+def _azure_storage_client(account_name: str, container: str) -> "AzureStore":
+    from obstore.store import AzureStore  # noqa: PLC0415
+
+    if any(
+        name in os.environ
+        for name in (
+            "AZURE_STORAGE_ACCOUNT_KEY",
+            "AZURE_STORAGE_ACCESS_KEY",
+            "AZURE_STORAGE_MASTER_KEY",
+            "AZURE_STORAGE_SAS_KEY",
+            "AZURE_STORAGE_SAS_TOKEN",
+        )
+    ):
+        return AzureStore(container, account_name=account_name)
+
+    from obstore.auth.azure import AzureCredentialProvider  # noqa: PLC0415
+
+    return AzureStore(container, account_name=account_name, credential_provider=AzureCredentialProvider())

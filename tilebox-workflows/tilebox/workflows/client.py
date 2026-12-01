@@ -21,14 +21,11 @@ from tilebox.workflows.observability.logging import (
     initialize_logging,
 )
 from tilebox.workflows.observability.tracing import WorkflowTracer
-from tilebox.workflows.runner.executor import LazyStorageLocations
 from tilebox.workflows.runner.task_runner import TaskRunner, _LeaseRenewer
 from tilebox.workflows.runner.task_service import TaskService
-from tilebox.workflows.storage_locations.client import StorageLocationClient
 from tilebox.workflows.task import Task
 from tilebox.workflows.v1.automation_connect import AutomationServiceClientSync
 from tilebox.workflows.v1.job_connect import JobServiceClientSync
-from tilebox.workflows.v1.storage_location_connect import StorageLocationServiceClientSync
 from tilebox.workflows.v1.task_connect import TaskServiceClientSync
 from tilebox.workflows.v1.telemetry_connect import TelemetryQueryServiceClientSync
 from tilebox.workflows.v1.workflows_connect import WorkflowsServiceClientSync
@@ -76,7 +73,6 @@ class Client:
         self._cluster_service = self._connection.client(WorkflowsServiceClientSync)
         self._workflow_service = self._cluster_service
         self._automation_service = self._connection.client(AutomationServiceClientSync)
-        self._storage_location_service = self._connection.client(StorageLocationServiceClientSync)
         self._task_service = self._connection.client(TaskServiceClientSync)
 
         self._client_id = client_id or uuid4()
@@ -145,7 +141,6 @@ class Client:
 
         runner_context_type = context or RunnerContext
         runner_context = runner_context_type(self._tracer)
-        runner_context.storage_locations = LazyStorageLocations(self, runner_context)
 
         task_runner = TaskRunner(
             TaskService(self._task_service),
@@ -189,10 +184,6 @@ class Client:
             A client for the automations service.
         """
         return AutomationClient(self._automation_service, self._workflow_service)
-
-    def storage_locations(self) -> StorageLocationClient:
-        """Get a client for storage locations."""
-        return StorageLocationClient(self._storage_location_service)
 
 
 def _token_from_env(url: str, token: str | None) -> str | None:

@@ -18,7 +18,7 @@ from protobuf.wkt.google.protobuf.descriptor_pb import (
 )
 from protobuf.wkt.google.protobuf.timestamp_pb import Timestamp
 
-from _tilebox.proto.tilebox.v1.id_pb import ID
+from _tilebox.tilebox.v1.id_pb import ID
 from tilebox.datasets import DatasetClient, LazyMessage
 from tilebox.datasets.aio import DatasetClient as AsyncDatasetClient
 from tilebox.datasets.data.datasets import AnnotatedType, Dataset

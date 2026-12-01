@@ -89,7 +89,7 @@ def test_task_validation_execute_awaitable_with_value_return_type() -> None:
     with pytest.raises(TypeError, match="to not have a return value"):
 
         class InvalidAwaitableTask(Task):
-            def execute(self, context: ExecutionContext) -> Awaitable[int]:  # ty: ignore[invalid-method-override]
+            def execute(self, context: ExecutionContext) -> Awaitable[int]:  # ty: ignore[incompatible-method-override]
                 _ = context
 
                 async def execute_async() -> int:
@@ -151,7 +151,7 @@ def test_task_validation_execute_invalid_signature_no_params() -> None:
             def identifier() -> tuple[str, str]:
                 return "tilebox.tests.TaskWithInvalidExecuteSignature", "v0.1"
 
-            def execute(self) -> None:  # ty: ignore[invalid-method-override]
+            def execute(self) -> None:  # ty: ignore[incompatible-method-override]
                 pass
 
 
@@ -163,7 +163,7 @@ def test_task_validation_execute_invalid_signature_too_many_params() -> None:
             def identifier() -> tuple[str, str]:
                 return "tilebox.tests.TaskWithInvalidExecuteSignature", "v0.1"
 
-            def execute(self, context: ExecutionContext, invalid: int) -> None:  # ty: ignore[invalid-method-override]
+            def execute(self, context: ExecutionContext, invalid: int) -> None:  # ty: ignore[incompatible-method-override]
                 pass
 
 
@@ -175,7 +175,7 @@ def test_task_validation_execute_invalid_return_type() -> None:
             def identifier() -> tuple[str, str]:
                 return "tilebox.tests.TaskWithInvalidExecuteReturnType", "v0.1"
 
-            def execute(self, context: ExecutionContext) -> int:  # ty: ignore[invalid-method-override]
+            def execute(self, context: ExecutionContext) -> int:  # ty: ignore[incompatible-method-override]
                 _ = context
                 return 5
 
