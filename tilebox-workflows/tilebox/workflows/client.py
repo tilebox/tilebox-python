@@ -6,9 +6,13 @@ from typing import Self, TypedDict
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from connectrpc.interceptor import InterceptorSync
+from connectrpc.interceptor import InterceptorSync, MetadataInterceptor, UnaryInterceptor
 
 from _tilebox.client import Connection, Transport
+from tilebox.datasets import Client as DatasetsClient
+from tilebox.datasets.aio import Client as AsyncDatasetsClient
+from tilebox.storage import Client as StorageClient
+from tilebox.storage.aio import Client as AsyncStorageClient
 from tilebox.workflows.automations.client import AutomationClient
 from tilebox.workflows.cache import JobCache, NoCache
 from tilebox.workflows.clusters.client import ClusterClient, ClusterSlugLike, to_cluster_slug
@@ -23,7 +27,7 @@ from tilebox.workflows.observability.logging import (
 from tilebox.workflows.observability.tracing import WorkflowTracer
 from tilebox.workflows.runner.task_runner import TaskRunner, _LeaseRenewer
 from tilebox.workflows.runner.task_service import TaskService
-from tilebox.workflows.task import Task
+from tilebox.workflows.task import AsyncClients, Task, _TaskClients
 from tilebox.workflows.v1.automation_connect import AutomationServiceClientSync
 from tilebox.workflows.v1.job_connect import JobServiceClientSync
 from tilebox.workflows.v1.task_connect import TaskServiceClientSync
@@ -67,6 +71,7 @@ class Client:
             url = os.environ.get("TILEBOX_API_URL") or "https://api.tilebox.com"
         token = _token_from_env(url, token)
         self._auth: _ClientAuth = {"token": token, "url": url}
+        self._interceptors = tuple(interceptors)
         self._connection = Connection(url, token, transport=transport, interceptors=interceptors)
         self._job_service = self._connection.client(JobServiceClientSync)
         self._telemetry_service = self._connection.client(TelemetryQueryServiceClientSync)
@@ -80,6 +85,23 @@ class Client:
         self._task_logger = StructuredLogger(task_logger)
         self._runner_logger = StructuredLogger(internal_logger)
         self._tracer = WorkflowTracer(service=name, url=url, token=token)
+
+    def _task_clients(self) -> _TaskClients:
+        # An explicit empty token preserves an anonymous runner if the environment has changed.
+        auth: _ClientAuth = {"url": self._auth["url"], "token": self._auth["token"] or ""}
+        transport = self._connection.transport
+        async_interceptors = tuple(
+            i for i in self._interceptors if isinstance(i, (UnaryInterceptor, MetadataInterceptor))
+        )
+        return _TaskClients(
+            datasets=DatasetsClient(**auth, transport=transport, interceptors=self._interceptors),
+            storage=StorageClient(**auth, transport=transport, interceptors=self._interceptors),
+            jobs=self.jobs(),
+            aio=AsyncClients(
+                datasets=AsyncDatasetsClient(**auth, transport=transport, interceptors=async_interceptors),
+                storage=AsyncStorageClient(**auth, transport=transport, interceptors=async_interceptors),
+            ),
+        )
 
     def close(self) -> None:
         """Close the API connection and flush this client's tracing exporter."""
@@ -149,6 +171,7 @@ class Client:
             self._tracer,
             _LeaseRenewer(**self._auth, transport=self._connection.transport),
             runner_context,
+            clients=self._task_clients(),
             task_logger=self._task_logger,
             runner_logger=self._runner_logger,
         )
@@ -190,10 +213,10 @@ def _token_from_env(url: str, token: str | None) -> str | None:
     if token is None:  # if no token is provided, try to get it from the environment
         token = os.environ.get("TILEBOX_API_KEY", None)
 
-    if token is None and urlsplit(url if "://" in url else f"https://{url}").hostname == "api.tilebox.com":
+    if not token and urlsplit(url if "://" in url else f"https://{url}").hostname == "api.tilebox.com":
         raise ValueError(
             "No API key provided and no TILEBOX_API_KEY environment variable set. Please specify an API key using "
             "the token argument. For example: `Client(token='YOUR_TILEBOX_API_KEY')`"
         )
 
-    return token
+    return token or None

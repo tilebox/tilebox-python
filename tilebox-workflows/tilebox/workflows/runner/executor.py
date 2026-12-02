@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import copy_context
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from warnings import warn
 
 from opentelemetry.trace.status import StatusCode
@@ -33,6 +33,9 @@ from tilebox.workflows.task import (
 from tilebox.workflows.task import ExecutionContext as ExecutionContextBase
 from tilebox.workflows.task import Task as TaskInstance
 
+if TYPE_CHECKING:
+    from tilebox.workflows.task import _TaskClients
+
 _MAX_TASK_PROGRESS_INDICATORS = 1000
 
 
@@ -45,7 +48,9 @@ class TaskExecutor:
         task_logger: StructuredLogger,
         runner_context: RunnerContext,
         fallback_cluster: str,
+        clients: _TaskClients,
     ) -> None:
+        self.clients = clients
         self.runner = runner
         self.cache = cache
         self.tracer = tracer
@@ -143,6 +148,10 @@ class ExecutionContext(ExecutionContextBase):
             self._logger = StructuredLogger(logging.getLogger("tilebox.workflows.noop"))
         else:
             self._logger = executor.task_logger.bind(task_id=str(task.id))
+            self.datasets = executor.clients.datasets
+            self.storage = executor.clients.storage
+            self.jobs = executor.clients.jobs
+            self.aio = executor.clients.aio
 
     def submit_subtask(
         self,

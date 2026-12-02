@@ -9,16 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Workflow tasks can use `context.datasets`, `context.storage`, and `context.jobs` with the runner's API credentials.
+  For async I/O, use `context.aio.datasets` and `context.aio.storage`.
 - `tilebox-datasets`: Omit `temporal_extent` to query all time, or pass `(None, end)` or `(start, None)` for a one-sided range.
 - `tilebox-storage`: Open a saved location by slug as a native obstore store with `Client.open_obstore()`
   in the blocking or async client. Both clients can read, stream, or download a dataset asset or a
-  saved location's object. Tilebox-managed expiring credentials refresh on demand. Signed AWS S3
-  requests honor the location's Requester Pays configuration.
+  saved location's object. Opening a store requires one session request; obstore renews temporary
+  credentials on demand using the location UUID. Signed AWS S3
+  requests honor the location's Requester Pays configuration. `StorageLocation.default_prefix`
+  reports the starting folder for browsing; object keys remain bucket-relative.
 
 ### Changed
 
-- `tilebox-workflows`: Use `tilebox.storage.Client` for storage location discovery and access.
-  Installing `tilebox-workflows` now also installs `tilebox-storage`.
+- Tilebox RPC clients reuse HTTP connections across clients in the same process. Datasets and storage clients
+  no longer need closing. Closing a workflows client still flushes its tracing exporter.
+- `tilebox-workflows`: Replace `client.storage_locations().all()` with `storage.locations()` and
+  `.find(id)` with `storage.location(slug)`, where `storage` is a `tilebox.storage.Client`.
+  Use `storage.list_events(slug)` for subscription history and pass `starting_after=events[-1]` to continue.
+  History entries and task triggers use the same `tilebox.storage.StorageEventType`. The Python SDK no longer exposes
+  `create()` or `update()` for storage locations.
 - Configure storage-event automations by location slug. In triggered tasks, pass
   `self.trigger.storage_location_id` (a UUID) and `self.trigger.object_key` to the storage client.
 

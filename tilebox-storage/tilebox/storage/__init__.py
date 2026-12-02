@@ -2,7 +2,11 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from tilebox.storage._locations import StorageLocation
+    from tilebox.storage._locations import (
+        StorageLocation,
+        StorageSubscriptionEvent,
+        TriggeredJob,
+    )
     from tilebox.storage._objects import AssetAccessPolicy, ResolvedAsset
     from tilebox.storage._sync import (
         ASFStorageClient,
@@ -11,6 +15,7 @@ if TYPE_CHECKING:
         UmbraStorageClient,
         USGSLandsatStorageClient,
     )
+    from tilebox.storage.events import StorageEventType
     from tilebox.storage.sync import Client
 
 __all__ = [
@@ -20,7 +25,10 @@ __all__ = [
     "CopernicusStorageClient",
     "LocalFileSystemStorageClient",
     "ResolvedAsset",
+    "StorageEventType",
     "StorageLocation",
+    "StorageSubscriptionEvent",
+    "TriggeredJob",
     "USGSLandsatStorageClient",
     "UmbraStorageClient",
 ]
@@ -35,7 +43,9 @@ def __getattr__(name: str) -> Any:
             module = "tilebox.storage.sync"
         case "AssetAccessPolicy" | "ResolvedAsset":
             module = "tilebox.storage._objects"
-        case "StorageLocation":
+        case "StorageEventType":
+            module = "tilebox.storage.events"
+        case "StorageLocation" | "StorageSubscriptionEvent" | "TriggeredJob":
             module = "tilebox.storage._locations"
         case _:
             module = "tilebox.storage._sync"

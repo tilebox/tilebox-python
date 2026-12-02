@@ -11,8 +11,9 @@ from tilebox.workflows import Client
 
 def test_client_closes_connection() -> None:
     with patch("tilebox.workflows.client.Connection") as connection, patch("tilebox.workflows.client.WorkflowTracer"):
-        with Client(url="https://api.tilebox.com", token="test-key"):  # noqa: S106
-            connection.return_value.close.assert_not_called()
+        client = Client(url="https://api.tilebox.com", token="test-key")  # noqa: S106
+        connection.return_value.close.assert_not_called()
+        client.close()
         connection.return_value.close.assert_called_once()
 
 
@@ -31,16 +32,14 @@ def test_public_clients_translate_connect_errors(
     """Propagate replayed Connect failures through the shared connection as public errors."""
     recording = tmp_path / "not-found.rpcs.bin"
     recording.write_text(f"{rpc_method}\n\n5\nResource not found\n")
-    with (
-        patch("tilebox.workflows.client.WorkflowTracer"),
-        Client(
+    with patch("tilebox.workflows.client.WorkflowTracer"):
+        client = Client(
             url="https://api.tilebox.com",
             token="test-key",  # noqa: S106
             interceptors=[Replay(recording, assert_request_matches=False)],
-        ) as client,
-        pytest.raises(NotFoundError, match="Resource not found"),
-    ):
-        getattr(client, client_name)().find(identifier)
+        )
+        with pytest.raises(NotFoundError, match="Resource not found"):
+            getattr(client, client_name)().find(identifier)
 
 
 @pytest.mark.parametrize(

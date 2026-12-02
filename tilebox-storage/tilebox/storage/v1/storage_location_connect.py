@@ -81,7 +81,8 @@ class StorageLocationService(Protocol):
         CreateStorageAccessSession returns connection settings. Location readers may request read or read/write access.
         For local directories it returns the configured runner-local path without credentials or expiry.
         The server does not check whether the path exists or whether the runner can access it.
-        For cloud storage, absent, anonymous, or client-managed access returns FAILED_PRECONDITION.
+        Cloud connections specify whether to use unsigned requests, caller credentials, or returned credentials.
+        Missing cloud access configuration returns FAILED_PRECONDITION.
         """
         raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
 
@@ -471,7 +472,8 @@ class StorageLocationServiceClient(ConnectClient):
         CreateStorageAccessSession returns connection settings. Location readers may request read or read/write access.
         For local directories it returns the configured runner-local path without credentials or expiry.
         The server does not check whether the path exists or whether the runner can access it.
-        For cloud storage, absent, anonymous, or client-managed access returns FAILED_PRECONDITION.
+        Cloud connections specify whether to use unsigned requests, caller credentials, or returned credentials.
+        Missing cloud access configuration returns FAILED_PRECONDITION.
         """
         return await self.execute_unary(
             request=request,
@@ -699,7 +701,8 @@ class StorageLocationServiceSync(Protocol):
         CreateStorageAccessSession returns connection settings. Location readers may request read or read/write access.
         For local directories it returns the configured runner-local path without credentials or expiry.
         The server does not check whether the path exists or whether the runner can access it.
-        For cloud storage, absent, anonymous, or client-managed access returns FAILED_PRECONDITION.
+        Cloud connections specify whether to use unsigned requests, caller credentials, or returned credentials.
+        Missing cloud access configuration returns FAILED_PRECONDITION.
         """
         raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
 
@@ -1087,7 +1090,8 @@ class StorageLocationServiceClientSync(ConnectClientSync):
         CreateStorageAccessSession returns connection settings. Location readers may request read or read/write access.
         For local directories it returns the configured runner-local path without credentials or expiry.
         The server does not check whether the path exists or whether the runner can access it.
-        For cloud storage, absent, anonymous, or client-managed access returns FAILED_PRECONDITION.
+        Cloud connections specify whether to use unsigned requests, caller credentials, or returned credentials.
+        Missing cloud access configuration returns FAILED_PRECONDITION.
         """
         return self.execute_unary(
             request=request,

@@ -21,7 +21,12 @@ from tilebox.workflows.data import (
 )
 
 if TYPE_CHECKING:
+    from tilebox.datasets import Client as DatasetsClient
+    from tilebox.datasets.aio import Client as AsyncDatasetsClient
+    from tilebox.storage import Client as StorageClient
+    from tilebox.storage.aio import Client as AsyncStorageClient
     from tilebox.workflows.cache import JobCache
+    from tilebox.workflows.jobs.client import JobClient
     from tilebox.workflows.observability._logging import StructuredLogger
     from tilebox.workflows.observability.tracing import WorkflowTracer
 else:
@@ -405,11 +410,31 @@ class CurrentTask(Protocol):
     def job(self) -> CurrentJob: ...
 
 
+@dataclass(frozen=True, slots=True)
+class AsyncClients:
+    """The runner's asynchronous Tilebox clients."""
+
+    datasets: "AsyncDatasetsClient"
+    storage: "AsyncStorageClient"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _TaskClients:
+    datasets: "DatasetsClient"
+    storage: "StorageClient"
+    jobs: "JobClient"
+    aio: AsyncClients
+
+
 class ExecutionContext(ABC):
     """The execution context for a task."""
 
     current_task: CurrentTask
     job_cache: "JobCache"
+    datasets: "DatasetsClient"
+    storage: "StorageClient"
+    jobs: "JobClient"
+    aio: AsyncClients
 
     @abstractmethod
     def submit_subtask(

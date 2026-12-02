@@ -5,25 +5,30 @@ from pathlib import Path
 from threading import Thread
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 import obstore
 import pytest
 from obstore.exceptions import GenericError, UnauthenticatedError
 from obstore.store import AzureStore, GCSStore, LocalStore, S3Store
-from protobuf.wkt.google.protobuf.empty_pb import Empty
 
 from _tilebox.time import datetime_to_timestamp
+from _tilebox.uuid import must_uuid_to_uuid_message
 from _tilebox.workflows.v1 import storage_access_pb as access
-from _tilebox.workflows.v1 import storage_location_pb as locations
-from tilebox.storage._location_stores import direct_store, session_store
+from tilebox.storage._location_stores import session_store
+
+_ID = must_uuid_to_uuid_message(UUID("a43ffe65-39e9-47ec-b9d6-74eaa2d85b76"))
+Mode = access.StorageCredentialMode
 
 
 def _s3(key: str, lifetime: int | None = 600) -> access.StorageAccessSession:
     return access.StorageAccessSession(
+        storage_location_id=_ID,
         expires_at=datetime_to_timestamp(datetime.now(UTC) + timedelta(seconds=lifetime))
         if lifetime is not None
         else None,
         s3=access.StorageS3Connection(
+            credential_mode=Mode.TILEBOX_MANAGED,
             bucket="images",
             region="auto",
             endpoint="https://storage.example.test",
@@ -35,62 +40,63 @@ def _s3(key: str, lifetime: int | None = 600) -> access.StorageAccessSession:
 
 
 @pytest.mark.parametrize(
-    ("reference", "url"),
+    ("endpoint", "region", "path_style", "url"),
     [
         (
-            locations.StorageLocationReference(
-                type=locations.StorageType.AWS_S3,
-                aws_s3_bucket=locations.AWSS3BucketReference(
-                    bucket="images", region="cn-north-1", access=access.AWSS3StorageAccess(client_managed=Empty())
-                ),
-            ),
+            "https://s3.cn-north-1.amazonaws.com.cn",
+            "cn-north-1",
+            False,
             "https://images.s3.cn-north-1.amazonaws.com.cn/key",
         ),
         (
-            locations.StorageLocationReference(
-                type=locations.StorageType.TIGRIS,
-                tigris_bucket=locations.TigrisBucketReference(
-                    bucket="images", access=access.TigrisStorageAccess(client_managed=Empty())
-                ),
-            ),
+            "https://t3.storage.dev",
+            "auto",
+            False,
             "https://images.t3.storage.dev/key",
         ),
         (
-            locations.StorageLocationReference(
-                type=locations.StorageType.CLOUDFLARE_R2,
-                r2_bucket=locations.R2BucketReference(
-                    bucket="images",
-                    endpoint="https://account.eu.r2.cloudflarestorage.com",
-                    access=access.R2StorageAccess(client_managed=Empty()),
-                ),
-            ),
+            "https://account.eu.r2.cloudflarestorage.com",
+            "auto",
+            True,
             "https://account.eu.r2.cloudflarestorage.com/images/key",
         ),
         (
-            locations.StorageLocationReference(
-                type=locations.StorageType.S3_COMPATIBLE,
-                s3_compatible_bucket=locations.S3CompatibleBucketReference(
-                    bucket="images",
-                    endpoint="http://localhost:9000/",
-                    force_path_style=True,
-                    access=access.S3CompatibleStorageAccess(client_managed=Empty()),
-                ),
-            ),
+            "http://localhost:9000/",
+            "auto",
+            True,
             "http://localhost:9000/images/key",
         ),
     ],
 )
 def test_client_managed_coordinates(
-    reference: locations.StorageLocationReference, url: str, monkeypatch: pytest.MonkeyPatch
+    endpoint: str,
+    region: str,
+    path_style: bool,
+    url: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ambient")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "ambient-secret")
     monkeypatch.setenv("AWS_ENDPOINT_URL_S3", "https://wrong.example")
-    store = direct_store(reference)
+    renew = Mock()
+    store = session_store(
+        access.StorageAccessSession(
+            storage_location_id=_ID,
+            s3=access.StorageS3Connection(
+                endpoint=endpoint,
+                bucket="images",
+                region=region,
+                force_path_style=path_style,
+                credential_mode=Mode.CLIENT_MANAGED,
+            ),
+        ),
+        renew,
+    )
     assert isinstance(store, S3Store)
     signed = obstore.sign(store, "GET", "key", timedelta(minutes=1))
     assert signed.partition("?")[0] == url
     assert parse_qs(urlsplit(signed).query)["X-Amz-Credential"][0].startswith("ambient/")
+    renew.assert_not_called()
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "[::1]"])
@@ -105,32 +111,27 @@ def test_s3_ip_endpoint_signs_bucket_in_path(host: str) -> None:
 
 def test_unsigned_gcs_and_azure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(tmp_path / "missing.json"))
-    gcs = direct_store(
-        locations.StorageLocationReference(
-            type=locations.StorageType.GCS,
-            gcs_bucket=locations.GCSBucketReference(bucket="images", access=access.GCSStorageAccess(anonymous=Empty())),
-        )
+    session = access.StorageAccessSession(
+        storage_location_id=_ID, gcs=access.StorageGCSConnection(bucket="images", credential_mode=Mode.ANONYMOUS)
     )
+    gcs = session_store(session, Mock())
     assert isinstance(gcs, GCSStore)
     assert gcs.config["skip_signature"] == "true"
+    assert session.gcs is not None
+    session.gcs.credential_mode = Mode.CLIENT_MANAGED
     with pytest.raises(GenericError, match=r"missing\.json"):
-        direct_store(
-            locations.StorageLocationReference(
-                type=locations.StorageType.GCS,
-                gcs_bucket=locations.GCSBucketReference(
-                    bucket="images", access=access.GCSStorageAccess(client_managed=Empty())
-                ),
-            )
-        )
-    azure = direct_store(
-        locations.StorageLocationReference(
-            type=locations.StorageType.AZURE_BLOB,
-            azure_blob=locations.AzureBlobReference(
+        session_store(session, Mock())
+    azure = session_store(
+        access.StorageAccessSession(
+            storage_location_id=_ID,
+            azure=access.StorageAzureConnection(
                 container="images",
-                storage_account_resource_id="/storageAccounts/Account",
-                access=access.AzureBlobStorageAccess(anonymous=Empty()),
+                account_name="account",
+                endpoint="https://account.blob.core.windows.net",
+                credential_mode=Mode.ANONYMOUS,
             ),
-        )
+        ),
+        Mock(),
     )
     assert isinstance(azure, AzureStore)
     assert azure.config["endpoint"] == "https://account.blob.core.windows.net"
@@ -138,25 +139,18 @@ def test_unsigned_gcs_and_azure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
 
 
 def test_local_uses_session_directory(tmp_path: Path) -> None:
-    ref = locations.StorageLocationReference(
-        type=locations.StorageType.LOCAL, local=locations.LocalReference(path="/metadata-only")
-    )
-    assert direct_store(ref) is None
     renew = Mock()
-    store = session_store(access.StorageAccessSession(local=access.StorageLocalConnection(path=str(tmp_path))), renew)
+    store = session_store(
+        access.StorageAccessSession(storage_location_id=_ID, local=access.StorageLocalConnection(path=str(tmp_path))),
+        renew,
+    )
     assert isinstance(store, LocalStore)
     obstore.put(store, "key", b"payload")
     assert (tmp_path / "key").read_bytes() == b"payload"
     renew.assert_not_called()
 
 
-def test_unconfigured_is_not_ambient_and_gcs_hmac_is_managed() -> None:
-    bucket = locations.GCSBucketReference(bucket="images")
-    ref = locations.StorageLocationReference(type=locations.StorageType.GCS, gcs_bucket=bucket)
-    with pytest.raises(ValueError, match="no configured object access"):
-        direct_store(ref)
-    bucket.access = access.GCSStorageAccess(static_s3=access.StaticS3CredentialsAccess())
-    assert direct_store(ref) is None
+def test_gcs_hmac_is_managed() -> None:
     grant = _s3("hmac", None)
     assert grant.s3 is not None
     grant.s3.endpoint = "https://storage.googleapis.com"
@@ -170,7 +164,7 @@ def test_unconfigured_is_not_ambient_and_gcs_hmac_is_managed() -> None:
     renew.assert_not_called()
 
 
-def test_expired_seed_renews_before_native_signing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_native_sign_renews_after_expired_seed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AWS_ENDPOINT_URL_S3", "https://wrong.example")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ambient")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "ambient-secret")
@@ -178,6 +172,7 @@ def test_expired_seed_renews_before_native_signing(monkeypatch: pytest.MonkeyPat
     renew = Mock(return_value=_s3("renewed"))
     store = session_store(_s3("expired", -1), renew)
     assert isinstance(store, S3Store)
+    assert "X-Amz-Credential=expired%2F" in obstore.sign(store, "GET", "key", timedelta(seconds=1))
     renew.assert_not_called()
     signed = obstore.sign(store, "GET", "key", timedelta(seconds=1))
     assert signed.startswith("https://images.storage.example.test/key?")
@@ -202,16 +197,19 @@ def test_unsigned_and_managed_http_requests(monkeypatch: pytest.MonkeyPatch) -> 
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            ref = locations.StorageLocationReference(
-                type=locations.StorageType.S3_COMPATIBLE,
-                s3_compatible_bucket=locations.S3CompatibleBucketReference(
-                    bucket="images",
-                    endpoint=endpoint,
-                    force_path_style=True,
-                    access=access.S3CompatibleStorageAccess(anonymous=Empty()),
+            unsigned = session_store(
+                access.StorageAccessSession(
+                    storage_location_id=_ID,
+                    s3=access.StorageS3Connection(
+                        bucket="images",
+                        endpoint=endpoint,
+                        region="auto",
+                        force_path_style=True,
+                        credential_mode=Mode.ANONYMOUS,
+                    ),
                 ),
+                Mock(),
             )
-            unsigned = direct_store(ref)
             assert isinstance(unsigned, S3Store)
             with pytest.raises(FileNotFoundError):
                 obstore.head(unsigned, "key")
@@ -246,6 +244,7 @@ async def test_native_async_sign_awaits_renewal() -> None:
 
     store = session_store(_s3("expired", -1), renew)
     assert isinstance(store, S3Store)
+    assert "X-Amz-Credential=expired%2F" in await obstore.sign_async(store, "GET", "key", timedelta(seconds=1))
     assert "X-Amz-Credential=async%2F" in await obstore.sign_async(store, "GET", "key", timedelta(seconds=1))
 
 
@@ -258,7 +257,8 @@ async def test_native_async_sign_awaits_renewal() -> None:
         "force_path_style",
         "requester_pays",
         "static",
-        "expired",
+        "credential_mode",
+        "storage_location_id",
         "no-token",
         "rpc-error",
         "provider",
@@ -267,7 +267,7 @@ async def test_native_async_sign_awaits_renewal() -> None:
 def test_rejected_refresh_cannot_use_seed_or_ambient_credentials(change: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ambient")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "ambient-secret")
-    grant = _s3("refreshed", -1 if change == "expired" else 600)
+    grant = _s3("refreshed")
     assert grant.s3 is not None
     if change in {"endpoint", "bucket", "region"}:
         setattr(grant.s3, change, "other")
@@ -277,11 +277,16 @@ def test_rejected_refresh_cannot_use_seed_or_ambient_credentials(change: str, mo
         grant.s3.session_token = ""
     elif change == "static":
         grant = _s3("static", None)
+    elif change == "credential_mode":
+        grant.s3.credential_mode = Mode.CLIENT_MANAGED
+    elif change == "storage_location_id":
+        grant.storage_location_id = must_uuid_to_uuid_message(UUID(int=17))
     elif change == "provider":
-        grant = access.StorageAccessSession(local=access.StorageLocalConnection(path="/"))
+        grant = access.StorageAccessSession(storage_location_id=_ID, local=access.StorageLocalConnection(path="/"))
     renew = Mock(return_value=grant, side_effect=RuntimeError("renewal failed") if change == "rpc-error" else None)
     store = session_store(_s3("expired", -1), renew)
     assert isinstance(store, S3Store)
+    assert "X-Amz-Credential=expired%2F" in obstore.sign(store, "GET", "key", timedelta(seconds=1))
     with pytest.raises(UnauthenticatedError):
         obstore.sign(store, "GET", "key", timedelta(seconds=1))
     renew.assert_called_once_with()
@@ -292,11 +297,14 @@ def test_gcs_and_azure_grants_are_bound_to_seed_target(monkeypatch: pytest.Monke
     monkeypatch.setenv("GOOGLE_BASE_URL", "https://wrong.example")
     monkeypatch.setenv("AZURE_STORAGE_ENDPOINT", "https://wrong.example")
     gcs = access.StorageAccessSession(
+        storage_location_id=_ID,
         expires_at=datetime_to_timestamp(expires),
-        gcs=access.StorageGCSConnection(bucket="images", access_token="bearer"),
+        gcs=access.StorageGCSConnection(bucket="images", access_token="bearer", credential_mode=Mode.TILEBOX_MANAGED),
     )
     renewed = access.StorageAccessSession(
-        expires_at=gcs.expires_at, gcs=access.StorageGCSConnection(bucket="other", access_token="new")
+        storage_location_id=_ID,
+        expires_at=gcs.expires_at,
+        gcs=access.StorageGCSConnection(bucket="other", access_token="new", credential_mode=Mode.TILEBOX_MANAGED),
     )
     store = session_store(gcs, lambda: renewed)
     assert isinstance(store, GCSStore)
@@ -306,8 +314,10 @@ def test_gcs_and_azure_grants_are_bound_to_seed_target(monkeypatch: pytest.Monke
     with pytest.raises(ValueError, match="changed storage target"):
         store.credential_provider()
     azure = access.StorageAccessSession(
+        storage_location_id=_ID,
         expires_at=gcs.expires_at,
         azure=access.StorageAzureConnection(
+            credential_mode=Mode.TILEBOX_MANAGED,
             endpoint="https://account.blob.core.windows.net",
             account_name="account",
             container="images",

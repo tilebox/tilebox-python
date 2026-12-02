@@ -143,7 +143,8 @@ def test_client_facades_import_without_rpc_configuration_or_geotiff(monkeypatch:
         "from tilebox.storage.aio import Client, download, iter_bytes, open_geotiff, read_bytes\n"
         "assert storage.Client is not Client\n"
         "assert Client and download and iter_bytes and open_geotiff and read_bytes\n"
-        "assert 'async_geotiff' not in sys.modules\n"
+        "clients = [cls(url='https://example.test') for cls in (storage.Client, Client)]\n"
+        "assert not {'numpy', 'pandas', 'xarray', 'async_geotiff', 'obstore'} & sys.modules.keys()\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)  # noqa: S603
 
@@ -226,7 +227,7 @@ def test_filters_unsupported_combinations_before_checking_ambiguity() -> None:
             {"oauth": unsupported_auth, "aws": s3_auth},
         )
     )
-    provider = AsyncMock(side_effect=AssertionError("resolve must not fetch credentials"))
+    provider = AsyncMock(spec_set=[], side_effect=AssertionError("resolve must not fetch credentials"))
     client = Client(s3_credentials={"aws": provider})
     resolved = client.resolve(asset)
     assert resolved.storage_scheme is compatible
@@ -296,6 +297,24 @@ async def test_http_paths_queries_and_ranges(object_server: tuple[str, list[dict
     ]
     other_version = _asset(AssetLocation(f"{origin}/folder/a%20b%25.tif?versionId=other"))
     assert client.resolve(other_version).store is not resolved.store
+
+
+def test_s3_asset_inherits_credential_provider_region() -> None:
+    class Credentials:
+        @property
+        def config(self) -> dict[str, str]:
+            return {"region": "eu-central-1"}
+
+        def __call__(self) -> "S3Credential":
+            raise AssertionError("resolving an asset must not fetch credentials")
+
+    providers = {"aws": Credentials()}
+    auth = AuthenticationScheme(known_type=KnownAuthenticationType.S3)
+    asset = _asset(AssetLocation("s3://images/scene", authentication_schemes={"aws": auth}))
+    for client in (storage.Client(s3_credentials=providers), Client(s3_credentials=providers)):
+        store = client.resolve(asset).store
+        assert isinstance(store, S3Store)
+        assert store.config["region"] == "eu-central-1"
 
 
 @pytest.mark.asyncio
@@ -414,18 +433,18 @@ def test_native_sync_asset_helpers(tmp_path: Path) -> None:
     source.write_bytes(b"payload")
     asset = _asset(AssetLocation(source.as_uri()))
     destination = tmp_path / "nested" / "copy.bin"
-    with storage.Client() as client:
-        assert assert_type(client.read_bytes(asset=asset, max_bytes=len(b"payload")), bytes) == b"payload"
-        assert b"".join(assert_type(client.iter_bytes(asset=asset), Iterator[bytes])) == b"payload"
-        assert assert_type(client.download(asset=asset, destination=destination), Path) == destination
-        assert client.resolve(asset).href == source.as_uri()
-        with pytest.raises(ValueError, match="max_bytes=2"):
-            client.read_bytes(asset, max_bytes=2)
-        with pytest.raises(FileExistsError):
-            client.download(asset, destination)
-        source.unlink()
-        with pytest.raises(FileNotFoundError):
-            client.download(asset, destination, overwrite=True)
+    client = storage.Client()
+    assert assert_type(client.read_bytes(asset=asset, max_bytes=len(b"payload")), bytes) == b"payload"
+    assert b"".join(assert_type(client.iter_bytes(asset=asset), Iterator[bytes])) == b"payload"
+    assert assert_type(client.download(asset=asset, destination=destination), Path) == destination
+    assert client.resolve(asset).href == source.as_uri()
+    with pytest.raises(ValueError, match="max_bytes=2"):
+        client.read_bytes(asset, max_bytes=2)
+    with pytest.raises(FileExistsError):
+        client.download(asset, destination)
+    source.unlink()
+    with pytest.raises(FileNotFoundError):
+        client.download(asset, destination, overwrite=True)
     assert destination.read_bytes() == b"payload"
     assert list(destination.parent.iterdir()) == [destination]
 
@@ -434,7 +453,8 @@ def test_native_sync_asset_helpers(tmp_path: Path) -> None:
 def test_sync_location_helpers(location: str | UUID, tmp_path: Path) -> None:
     (tmp_path / "file").write_bytes(b"hello")
     target = tmp_path / "copy"
-    with storage.Client() as client, patch.object(client, "open_obstore", return_value=LocalStore(tmp_path)) as lookup:
+    client = storage.Client()
+    with patch.object(client, "open_obstore", return_value=LocalStore(tmp_path)) as lookup:
         assert assert_type(client.read_bytes(location, "file"), bytes) == b"hello"
         assert b"".join(assert_type(client.iter_bytes(location, "file"), Iterator[bytes])) == b"hello"
         assert assert_type(client.download(location, "file", destination=target), Path) == target
@@ -456,13 +476,13 @@ async def test_async_location_helpers(location: str | UUID, tmp_path: Path) -> N
     assert assert_type(await aio.read_bytes(asset=asset), bytes) == b"hello"
     assert assert_type(await aio.download(asset=asset, destination=target), Path) == target
     store = LocalStore(tmp_path)
-    async with Client() as client:
-        with patch.object(client, "open_obstore", return_value=store) as lookup:
-            assert assert_type(await client.read_bytes(location, "file"), bytes) == b"hello"
-            chunks = assert_type(client.iter_bytes(location, "file"), AsyncIterator[bytes])
-            assert b"".join([chunk async for chunk in chunks]) == b"hello"
-            assert assert_type(await client.download(location, "file", target, overwrite=True), Path) == target
-            with patch("async_geotiff.GeoTIFF.open", new_callable=AsyncMock) as opened:
-                await client.open_geotiff(location, "file")
-                opened.assert_awaited_once_with("file", store=store, prefetch=32768, multiplier=2.0)
-            lookup.assert_awaited_with(location)
+    client = Client()
+    with patch.object(client, "open_obstore", return_value=store) as lookup:
+        assert assert_type(await client.read_bytes(location, "file"), bytes) == b"hello"
+        chunks = assert_type(client.iter_bytes(location, "file"), AsyncIterator[bytes])
+        assert b"".join([chunk async for chunk in chunks]) == b"hello"
+        assert assert_type(await client.download(location, "file", target, overwrite=True), Path) == target
+        with patch("async_geotiff.GeoTIFF.open", new_callable=AsyncMock) as opened:
+            await client.open_geotiff(location, "file")
+            opened.assert_awaited_once_with("file", store=store, prefetch=32768, multiplier=2.0)
+        lookup.assert_awaited_with(location)

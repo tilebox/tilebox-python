@@ -1,8 +1,10 @@
-"""Owned HTTP transports for native Connect clients."""
+"""Process-local HTTP connection pools for Tilebox RPC clients."""
 
 import asyncio
+import os
 import time
 from collections.abc import Awaitable, Callable, Iterable
+from functools import cache
 from typing import Literal, Self, TypeAlias, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
@@ -123,8 +125,18 @@ class _MetadataErrors:
                 attempt += 1
 
 
+@cache
+def _sync_http(_pid: int, transport: Transport) -> SyncClient:
+    return SyncClient(SyncHTTPTransport(http_version=_http_version(transport), tls_include_system_certs=True))
+
+
+@cache
+def _async_http(_pid: int, transport: Transport) -> Client:
+    return Client(HTTPTransport(http_version=_http_version(transport), tls_include_system_certs=True))
+
+
 class Connection:
-    """Share one explicitly owned HTTP transport across generated synchronous clients."""
+    """Bind generated clients to an endpoint and credentials, independently of the pool."""
 
     def __init__(
         self,
@@ -137,8 +149,7 @@ class Connection:
     ) -> None:
         self.address = connect_address(url, rpc_method_prefix)
         self.transport = "http2" if transport == "grpc" else transport
-        self._transport = SyncHTTPTransport(http_version=_http_version(self.transport), tls_include_system_certs=True)
-        self._http = SyncClient(self._transport)
+        self._http = _sync_http(os.getpid(), self.transport)
         self._interceptors = (_MetadataErrors(token, self.address), *interceptors)
         self._closed = False
 
@@ -155,10 +166,8 @@ class Connection:
         )
 
     def close(self) -> None:
-        """Release this connection's transport; safe to call more than once."""
-        if not self._closed:
-            self._closed = True
-            self._transport.close()
+        """Stop constructing clients on this binding; the process owns the pool."""
+        self._closed = True
 
     def __enter__(self) -> Self:
         return self
@@ -168,7 +177,7 @@ class Connection:
 
 
 class AsyncConnection:
-    """Share one explicitly owned HTTP transport across generated asynchronous clients."""
+    """Bind generated async clients to an endpoint and credentials."""
 
     def __init__(
         self,
@@ -181,8 +190,7 @@ class AsyncConnection:
     ) -> None:
         self.address = connect_address(url, rpc_method_prefix)
         self.transport = "http2" if transport == "grpc" else transport
-        self._transport = HTTPTransport(http_version=_http_version(self.transport), tls_include_system_certs=True)
-        self._http = Client(self._transport)
+        self._http = _async_http(os.getpid(), self.transport)
         self._interceptors = (_MetadataErrors(token, self.address), *interceptors)
         self._closed = False
 
@@ -199,10 +207,8 @@ class AsyncConnection:
         )
 
     async def close(self) -> None:
-        """Release this connection's transport; safe to call more than once."""
-        if not self._closed:
-            self._closed = True
-            await self._transport.aclose()
+        """Stop constructing clients on this binding; the process owns the pool."""
+        self._closed = True
 
     async def __aenter__(self) -> Self:
         return self

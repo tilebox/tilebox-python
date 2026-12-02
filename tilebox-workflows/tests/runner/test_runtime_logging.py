@@ -40,7 +40,6 @@ def test_worker_initialization_fallback_is_idempotent() -> None:
         api_connection=worker_pb.TileboxAPIConnection(url="https://legacy.example", token="legacy-key")  # noqa: S106
     )
     with (
-        patch("tilebox.workflows.client.Connection"),
         patch("tilebox.workflows.client.WorkflowTracer"),
         patch.object(observability, "_otel_log_exporter", return_value=SimpleLogRecordProcessor(exporter)) as factory,
     ):
@@ -62,7 +61,6 @@ def test_direct_runner_initializes_on_connect_not_client_creation(
     elif console == "disabled":
         observability.disable_console_logging()
     with (
-        patch("tilebox.workflows.client.Connection"),
         patch("tilebox.workflows.client.WorkflowTracer"),
         patch("tilebox.workflows.client.TaskRunner"),
         patch("tilebox.workflows.client._LeaseRenewer"),

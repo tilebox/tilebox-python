@@ -147,6 +147,7 @@ class WorkerServiceServicer(WorkerService):
             task_logger,
             runner_context,
             cluster.slug if cluster is not None else "",
+            client._task_clients(),  # noqa: SLF001
         )
         logger.debug(
             f"InitializeWorker RPC returning for runner_id={runner_id}, cluster={cluster.slug if cluster is not None else None!r}"

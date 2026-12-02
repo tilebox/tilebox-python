@@ -27,7 +27,7 @@ from tilebox.workflows.observability.tracing import WorkflowTracer
 from tilebox.workflows.runner.executor import ExecutionContext, TaskExecutor
 from tilebox.workflows.runner.runner import Runner
 from tilebox.workflows.runner.task_service import TaskService
-from tilebox.workflows.task import RunnerContext
+from tilebox.workflows.task import RunnerContext, _TaskClients
 from tilebox.workflows.task import Task as TaskInstance
 
 __all__ = ["ExecutionContext", "PollingTaskRunner", "TaskRunner"]
@@ -418,6 +418,7 @@ class TaskRunner:
         context: RunnerContext,
         task_logger: StructuredLogger,
         runner_logger: StructuredLogger,
+        clients: _TaskClients,
     ) -> None:
         self._runner = Runner(cache=cache)
         self._executor = TaskExecutor(
@@ -427,6 +428,7 @@ class TaskRunner:
             task_logger,
             context,
             cluster,
+            clients,
         )
         self._polling_runner = PollingTaskRunner(
             service,

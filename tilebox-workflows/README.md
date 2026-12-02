@@ -127,8 +127,24 @@ releases Python's GIL. CPU-bound Python code still needs multiple runtime proces
 
 ## Reading automation objects
 
-A storage-event task receives the location UUID in `self.trigger.storage_location_id` and the object key in
-`self.trigger.object_key`. When creating the automation, use the storage location's slug and a glob pattern.
+Configure the automation with a storage location slug and a glob pattern. The task receives the location UUID
+and the bucket-relative object key. To read the object in `execute()`:
+
+```python
+content = context.storage.read_bytes(self.trigger.storage_location_id, self.trigger.object_key)
+```
+
+In `async def execute`, use `context.aio.storage` and `context.aio.datasets` for async I/O:
+
+```python
+content = await context.aio.storage.read_bytes(self.trigger.storage_location_id, self.trigger.object_key)
+```
+
+`context.storage`, `context.datasets`, and `context.jobs` remain synchronous in every task.
+Use `context.jobs.submit()` to start a separate job or `context.submit_subtask()` to add work to the current job.
+The runner supplies the credentials
+and shares the clients across tasks. None of them need closing. If you use custom RPC interceptors, implement
+the async interceptor hooks as well to apply them to `context.aio` calls.
 
 ## Documentation
 

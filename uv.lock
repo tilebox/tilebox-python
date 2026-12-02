@@ -2879,6 +2879,7 @@ dependencies = [
     { name = "opentelemetry-sdk" },
     { name = "tenacity" },
     { name = "tilebox-core" },
+    { name = "tilebox-datasets" },
     { name = "tilebox-storage" },
     { name = "uvicorn" },
 ]
@@ -2905,7 +2906,6 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
-    { name = "tilebox-datasets" },
 ]
 
 [package.metadata]
@@ -2927,6 +2927,7 @@ requires-dist = [
     { name = "shapely", marker = "extra == 'geospatial'", specifier = ">=2" },
     { name = "tenacity", specifier = ">=8" },
     { name = "tilebox-core", editable = "tilebox-core" },
+    { name = "tilebox-datasets", editable = "tilebox-datasets" },
     { name = "tilebox-storage", editable = "tilebox-storage" },
     { name = "uvicorn", specifier = ">=0.35" },
 ]
@@ -2942,7 +2943,6 @@ dev = [
     { name = "pytest", specifier = ">=8.4" },
     { name = "pytest-asyncio", specifier = ">=1.4.0" },
     { name = "pytest-cov", specifier = ">=5.0.0" },
-    { name = "tilebox-datasets", editable = "tilebox-datasets" },
 ]
 
 [[package]]

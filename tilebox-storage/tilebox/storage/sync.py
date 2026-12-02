@@ -32,6 +32,10 @@ if TYPE_CHECKING:
 class _BlockingCredentials:
     provider: Callable[[], Any]
 
+    @property
+    def config(self) -> Mapping[str, Any]:
+        return getattr(self.provider, "config", {})
+
     def __call__(self) -> Any:
         result = self.provider()
         if isinstance(result, Coroutine):

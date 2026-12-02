@@ -3,18 +3,26 @@ import os
 import re
 import subprocess
 import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
+from typing import assert_type
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
 
 from _tilebox.replay import Record, Replay
+from tilebox.datasets import Client as DatasetsClient
+from tilebox.datasets.aio import Client as AsyncDatasetsClient
+from tilebox.storage import Client as StorageClient
+from tilebox.storage.aio import Client as AsyncStorageClient
 from tilebox.workflows import ExecutionContext, Runner, Task
 from tilebox.workflows.cache import InMemoryCache, JobCache
 from tilebox.workflows.client import Client
 from tilebox.workflows.data import JobState, ProgressIndicator, RunnerContext, TaskIdentifier, TaskState
 from tilebox.workflows.data import Task as TaskData
+from tilebox.workflows.jobs.client import JobClient
 from tilebox.workflows.observability.tracing import NoopWorkflowTracer
 from tilebox.workflows.runner.executor import ExecutionContext as RunnerExecutionContext
 from tilebox.workflows.runner.task_runner import TaskRunner
@@ -40,6 +48,52 @@ def test_public_execution_context_attributes() -> None:
 
     assert task.display == "Processing"
     assert cache["result"] == b"processed"
+
+
+@pytest.mark.parametrize("token", ["runner-key", None])
+def test_task_clients_use_runner_connection(token: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    requests: list[tuple[str, str | None]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            requests.append((self.path, self.headers.get("authorization")))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/proto")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    class ReadCatalog(Task):
+        async def execute(self, context: ExecutionContext) -> None:
+            assert_type(context.datasets, DatasetsClient).datasets()
+            assert assert_type(context.storage, StorageClient).locations() == []
+            await assert_type(context.aio.datasets, AsyncDatasetsClient).datasets()
+            assert await assert_type(context.aio.storage, AsyncStorageClient).locations() == []
+            assert assert_type(context.jobs, JobClient).query() == []
+
+    monkeypatch.delenv("TILEBOX_API_KEY", raising=False)
+    with (
+        ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server,
+        patch("tilebox.workflows.client.WorkflowTracer", return_value=NoopWorkflowTracer()),
+    ):
+        client = Client(url=f"http://127.0.0.1:{server.server_port}", token=token, transport="http1")
+        with patch.object(client, "clusters"):
+            runner = Runner(tasks=[ReadCatalog]).connect_to(client)
+            monkeypatch.setenv("TILEBOX_API_KEY", "unrelated-key")
+            monkeypatch.setenv("TILEBOX_API_URL", "http://wrong.invalid")
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                task = TaskData(uuid4(), TaskIdentifier("ReadCatalog", "v0.0"))
+                asyncio.run(ReadCatalog().execute(RunnerExecutionContext(runner._executor, task, InMemoryCache())))
+            finally:
+                server.shutdown()
+                thread.join()
+
+    authorization = f"Bearer {token}" if token else None
+    assert [(path.rsplit("/", 1)[-1], header) for path, header in requests] == [
+        ("ListDatasets", authorization),
+        ("ListStorageLocations", authorization),
+    ] * 2 + [("QueryJobs", authorization)]
 
 
 @pytest.mark.parametrize("grpc_verbosity", [None, "DEBUG"])
@@ -255,6 +309,7 @@ def _mock_task_runner() -> TaskRunner:
         RunnerContext(NoopWorkflowTracer()),
         MagicMock(),
         MagicMock(),
+        clients=MagicMock(),
     )
 
 

@@ -4,7 +4,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, assert_type
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
@@ -12,6 +12,7 @@ import pytest
 from protobuf.wkt.google.protobuf.empty_pb import Empty
 
 from _tilebox.uuid import uuid_message_to_optional_uuid
+from tilebox.datasets.assets.assets import Asset, AssetLocation
 from tilebox.datasets.uuid import must_uuid_to_uuid_message
 from tilebox.workflows import ExecutionContext, Runner, Task
 from tilebox.workflows.cache import InMemoryCache, JobCache
@@ -33,6 +34,8 @@ def test_worker_executes_tasks_concurrently_with_isolated_execution_state(
 ) -> None:
     # Runtime identity is independent of the runner ID supplied by initialization.
     monkeypatch.setenv("TILEBOX_RUNTIME_ID", str(uuid4()))
+    for label in ("first", "second"):
+        (tmp_path / label).write_bytes(label.encode())
 
     class SharedRunnerContext(RunnerContext):
         instances: ClassVar[list["SharedRunnerContext"]] = []
@@ -46,17 +49,21 @@ def test_worker_executes_tasks_concurrently_with_isolated_execution_state(
 
         barrier: ClassVar[threading.Barrier] = threading.Barrier(2)
         observations: ClassVar[list[tuple[str, int, int, int, int]]] = []
+        client_ids: ClassVar[set[tuple[int, int, int, int]]] = set()
         observations_lock = threading.Lock()
 
         async def execute(self, context: ExecutionContext) -> None:
             await asyncio.sleep(0)
+            clients = id(context.datasets), id(context.storage), id(context.aio.datasets), id(context.aio.storage)
             with self.observations_lock:
+                self.client_ids.add(clients)
                 self.observations.append(
                     (self.label, id(self), id(context), id(context.runner_context), id(asyncio.get_running_loop()))
                 )
 
             cache: JobCache = context.job_cache
-            cache[self.label] = self.label.encode()
+            asset = Asset(key=self.label, primary=AssetLocation((tmp_path / self.label).as_uri()))
+            cache[self.label] = assert_type(await context.aio.storage.read_bytes(asset), bytes)
             context.logger.info("Concurrent task executing", label=self.label)
             context.progress(self.label).add(1)
             self.barrier.wait(timeout=5)
@@ -64,10 +71,8 @@ def test_worker_executes_tasks_concurrently_with_isolated_execution_state(
 
     cache = InMemoryCache()
     runner = Runner(tasks=[ConcurrentTask], cache=cache, context=SharedRunnerContext)
-    fake_client = MagicMock()
-    fake_client._tracer = NoopWorkflowTracer()
-    fake_client._auth = {"url": "https://worker.example", "token": "worker-key"}
-    fake_client._task_logger = StructuredLogger(logging.getLogger("tilebox.workflows.tests.shared-worker"))
+    monkeypatch.setenv("TILEBOX_API_URL", "https://worker.example")
+    monkeypatch.setenv("TILEBOX_API_KEY", "worker-key")
     caplog.set_level(logging.INFO, logger="tilebox.workflows.tests.shared-worker")
 
     monkeypatch.setenv("TILEBOX_RUNTIME_DIR", str(tmp_path))
@@ -76,7 +81,8 @@ def test_worker_executes_tasks_concurrently_with_isolated_execution_state(
     headers = {"authorization": "Bearer test-token"}
 
     with (
-        patch("tilebox.workflows.runner.worker_service.Client", return_value=fake_client),
+        patch("tilebox.workflows.client.WorkflowTracer", return_value=NoopWorkflowTracer()),
+        patch("tilebox.workflows.client.task_logger", logging.getLogger("tilebox.workflows.tests.shared-worker")),
         patch("tilebox.workflows.runner.worker_service.initialize_logging") as initialize_logging,
     ):
         server.start()
@@ -99,6 +105,7 @@ def test_worker_executes_tasks_concurrently_with_isolated_execution_state(
                 server.wait()
 
     assert not server._thread.is_alive()
+    assert len(ConcurrentTask.client_ids) == 1
     assert len(SharedRunnerContext.instances) == 1
     computed_tasks = []
     for result in results:

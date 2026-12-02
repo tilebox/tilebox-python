@@ -1,15 +1,15 @@
 """Synchronous datasets API backed by native Connect clients."""
 
+from __future__ import annotations
+
 from collections.abc import Sequence
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 from uuid import UUID
 
 from _tilebox.client import Connection, Transport
 from _tilebox.errors import NotFoundError
 from tilebox.datasets.client import _construct_root_group, _log_server_message, connection_options
-from tilebox.datasets.data.datasets import Dataset, DatasetKind, DatasetType, FieldDict, ListDatasetsResponse
 from tilebox.datasets.group import Group
-from tilebox.datasets.sync.dataset import DatasetClient
 from tilebox.datasets.uuid import as_uuid, uuid_to_uuid_message
 from tilebox.datasets.v1.datasets_connect import DatasetServiceClientSync
 from tilebox.datasets.v1.datasets_pb import (
@@ -18,6 +18,10 @@ from tilebox.datasets.v1.datasets_pb import (
     ListDatasetsRequest,
     UpdateDatasetRequest,
 )
+
+if TYPE_CHECKING:
+    from tilebox.datasets.data.datasets import DatasetKind, FieldDict
+    from tilebox.datasets.sync.dataset import DatasetClient
 
 
 class Client:
@@ -41,8 +45,7 @@ class Client:
         self._datasets = self._connection.client(DatasetServiceClientSync)
 
     def close(self) -> None:
-        """Release the connection's HTTP resources."""
-        self._connection.close()
+        """Retained for compatibility. The process owns the HTTP pool."""
 
     def __enter__(self) -> Self:
         return self
@@ -54,6 +57,9 @@ class Client:
         self, kind: DatasetKind, code_name: str, fields: list[FieldDict] | None = None, *, name: str | None = None
     ) -> DatasetClient:
         """Create a dataset, or update it if the slug already exists."""
+        from tilebox.datasets.data.datasets import Dataset, DatasetType  # noqa: PLC0415
+        from tilebox.datasets.sync.dataset import DatasetClient  # noqa: PLC0415
+
         try:
             existing = Dataset.from_message(self._datasets.get_dataset(GetDatasetRequest(slug=code_name)))
         except NotFoundError:
@@ -80,6 +86,9 @@ class Client:
 
     def datasets(self) -> Group:
         """Fetch the hierarchy of accessible datasets."""
+        from tilebox.datasets.data.datasets import ListDatasetsResponse  # noqa: PLC0415
+        from tilebox.datasets.sync.dataset import DatasetClient  # noqa: PLC0415
+
         response = ListDatasetsResponse.from_message(self._datasets.list_datasets(ListDatasetsRequest()))
         _log_server_message(response)
         return _construct_root_group(
@@ -88,11 +97,17 @@ class Client:
 
     def dataset(self, slug: str) -> DatasetClient:
         """Fetch a dataset by slug."""
+        from tilebox.datasets.data.datasets import Dataset  # noqa: PLC0415
+        from tilebox.datasets.sync.dataset import DatasetClient  # noqa: PLC0415
+
         return DatasetClient(
             self._connection, Dataset.from_message(self._datasets.get_dataset(GetDatasetRequest(slug=slug)))
         )
 
     def _dataset_by_id(self, dataset_id: str | UUID) -> DatasetClient:
+        from tilebox.datasets.data.datasets import Dataset  # noqa: PLC0415
+        from tilebox.datasets.sync.dataset import DatasetClient  # noqa: PLC0415
+
         return DatasetClient(
             self._connection,
             Dataset.from_message(

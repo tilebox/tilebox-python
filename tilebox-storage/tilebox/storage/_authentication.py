@@ -35,6 +35,10 @@ class _S3Credentials:
     # Identity equality supports even unhashable caller providers, without using secret values as keys.
     provider: "S3CredentialProvider" = field(repr=False)
 
+    @property
+    def config(self) -> Mapping[str, "Any"]:
+        return getattr(self.provider, "config", {})
+
     def __call__(self) -> "S3Credential | Coroutine[Any, Any, S3Credential]":
         return self.provider()
 

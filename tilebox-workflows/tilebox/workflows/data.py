@@ -21,6 +21,7 @@ from _tilebox.uuid import must_uuid_to_uuid_message, uuid_message_to_uuid, uuid_
 from tilebox.query.id_interval import IDInterval
 from tilebox.query.pagination import Pagination
 from tilebox.query.time_interval import TimeInterval
+from tilebox.storage import StorageEventType
 from tilebox.workflows._otel.opentelemetry.proto.common.v1 import common_pb
 from tilebox.workflows._otel.opentelemetry.proto.logs.v1 import logs_pb
 from tilebox.workflows._otel.opentelemetry.proto.resource.v1 import resource_pb
@@ -1101,10 +1102,6 @@ class StorageEventTrigger:
             storage_location=storage_pb.StorageLocation(slug=self.storage_location_slug),
             glob_pattern=self.glob_pattern,
         )
-
-
-class StorageEventType(Enum):
-    CREATED = storage_pb.StorageEventType.CREATED
 
 
 @dataclass(order=True)

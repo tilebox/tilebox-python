@@ -6,8 +6,8 @@ from hypothesis import given
 from hypothesis.strategies import uuids
 from tests.proto.test_pb import SampleArgs
 
+from tilebox.storage import StorageEventType
 from tilebox.workflows.automations import StorageEventTask
-from tilebox.workflows.data import StorageEventType
 
 
 class ExampleStorageEventTask(StorageEventTask):

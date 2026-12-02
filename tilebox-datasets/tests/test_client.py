@@ -125,7 +125,9 @@ def test_heavy_imports_are_lazy() -> None:
         "assert not {'pandas', 'xarray'} & sys.modules.keys()\n"
         "assert set(datasets.__all__) <= set(dir(datasets))\n"
         "from tilebox.datasets.query.time_interval import TimeInterval\n"
-        "assert not {'pandas', 'xarray'} & sys.modules.keys()\n"
+        "from tilebox.datasets.aio import Client as AsyncClient\n"
+        "clients = [cls(url='https://example.test') for cls in (datasets.Client, AsyncClient)]\n"
+        "assert not {'numpy', 'pandas', 'xarray'} & sys.modules.keys()\n"
         "TimeInterval.parse('2026-01-01')\n"
         "assert 'pandas' in sys.modules\n"
         "assert 'xarray' not in sys.modules\n"
@@ -257,14 +259,12 @@ async def test_public_client_translates_native_errors(
     recording.write_bytes(f"/datasets.v1.DatasetService/ListDatasets\n\n{status}\ndenied\n".encode())
     replay = Replay(recording)
     if asynchronous:
-        async with AsyncClient(url=_TILEBOX_API_URL, token=None, interceptors=[replay]) as client:
-            with pytest.raises(error_type, match=message):
-                await client.datasets()
+        client = AsyncClient(url=_TILEBOX_API_URL, token=None, interceptors=[replay])
+        with pytest.raises(error_type, match=message):
+            await client.datasets()
     else:
-        with (
-            Client(url=_TILEBOX_API_URL, token=None, interceptors=[replay]) as sync_client,
-            pytest.raises(error_type, match=message),
-        ):
+        sync_client = Client(url=_TILEBOX_API_URL, token=None, interceptors=[replay])
+        with pytest.raises(error_type, match=message):
             sync_client.datasets()
 
 

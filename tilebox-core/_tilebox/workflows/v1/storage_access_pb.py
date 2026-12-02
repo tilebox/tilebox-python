@@ -551,7 +551,7 @@ class S3CompatibleStorageAccess(Message[_S3CompatibleStorageAccessFields]):
         client_managed: Empty | None
         static_s3: StaticS3CredentialsAccess | None
 
-_StorageS3ConnectionFields: TypeAlias = Literal["endpoint", "bucket", "region", "force_path_style", "access_key_id", "secret_access_key", "session_token", "requester_pays"]
+_StorageS3ConnectionFields: TypeAlias = Literal["endpoint", "bucket", "region", "force_path_style", "access_key_id", "secret_access_key", "session_token", "requester_pays", "credential_mode"]
 
 class StorageS3Connection(Message[_StorageS3ConnectionFields]):
     """
@@ -598,9 +598,13 @@ class StorageS3Connection(Message[_StorageS3ConnectionFields]):
             ```proto
             bool requester_pays = 8;
             ```
+        credential_mode:
+            ```proto
+            workflows.v1.StorageCredentialMode credential_mode = 9;
+            ```
     """
 
-    __slots__ = ("endpoint", "bucket", "region", "force_path_style", "access_key_id", "secret_access_key", "session_token", "requester_pays")
+    __slots__ = ("endpoint", "bucket", "region", "force_path_style", "access_key_id", "secret_access_key", "session_token", "requester_pays", "credential_mode")
 
     if TYPE_CHECKING:
 
@@ -615,6 +619,7 @@ class StorageS3Connection(Message[_StorageS3ConnectionFields]):
             secret_access_key: str = "",
             session_token: str = "",
             requester_pays: bool = False,
+            credential_mode: StorageCredentialMode | None = None,
         ) -> None:
             pass
 
@@ -626,8 +631,9 @@ class StorageS3Connection(Message[_StorageS3ConnectionFields]):
         secret_access_key: str
         session_token: str
         requester_pays: bool
+        credential_mode: StorageCredentialMode
 
-_StorageGCSConnectionFields: TypeAlias = Literal["bucket", "access_token"]
+_StorageGCSConnectionFields: TypeAlias = Literal["bucket", "access_token", "credential_mode"]
 
 class StorageGCSConnection(Message[_StorageGCSConnectionFields]):
     """
@@ -646,9 +652,13 @@ class StorageGCSConnection(Message[_StorageGCSConnectionFields]):
             ```proto
             string access_token = 2;
             ```
+        credential_mode:
+            ```proto
+            workflows.v1.StorageCredentialMode credential_mode = 3;
+            ```
     """
 
-    __slots__ = ("bucket", "access_token")
+    __slots__ = ("bucket", "access_token", "credential_mode")
 
     if TYPE_CHECKING:
 
@@ -657,13 +667,15 @@ class StorageGCSConnection(Message[_StorageGCSConnectionFields]):
             *,
             bucket: str = "",
             access_token: str = "",
+            credential_mode: StorageCredentialMode | None = None,
         ) -> None:
             pass
 
         bucket: str
         access_token: str
+        credential_mode: StorageCredentialMode
 
-_StorageAzureConnectionFields: TypeAlias = Literal["endpoint", "account_name", "container", "sas_token"]
+_StorageAzureConnectionFields: TypeAlias = Literal["endpoint", "account_name", "container", "sas_token", "credential_mode"]
 
 class StorageAzureConnection(Message[_StorageAzureConnectionFields]):
     """
@@ -692,9 +704,13 @@ class StorageAzureConnection(Message[_StorageAzureConnectionFields]):
             ```proto
             string sas_token = 4;
             ```
+        credential_mode:
+            ```proto
+            workflows.v1.StorageCredentialMode credential_mode = 5;
+            ```
     """
 
-    __slots__ = ("endpoint", "account_name", "container", "sas_token")
+    __slots__ = ("endpoint", "account_name", "container", "sas_token", "credential_mode")
 
     if TYPE_CHECKING:
 
@@ -705,6 +721,7 @@ class StorageAzureConnection(Message[_StorageAzureConnectionFields]):
             account_name: str = "",
             container: str = "",
             sas_token: str = "",
+            credential_mode: StorageCredentialMode | None = None,
         ) -> None:
             pass
 
@@ -712,6 +729,7 @@ class StorageAzureConnection(Message[_StorageAzureConnectionFields]):
         account_name: str
         container: str
         sas_token: str
+        credential_mode: StorageCredentialMode
 
 _StorageLocalConnectionFields: TypeAlias = Literal["path"]
 
@@ -794,7 +812,7 @@ class CreateStorageAccessSessionRequest(Message[_CreateStorageAccessSessionReque
         slug: str
         access: StorageAccessPermission
 
-_StorageAccessSessionFields: TypeAlias = Literal["expires_at", "s3", "gcs", "azure", "local"]
+_StorageAccessSessionFields: TypeAlias = Literal["storage_location_id", "expires_at", "s3", "gcs", "azure", "local"]
 
 class StorageAccessSession(Message[_StorageAccessSessionFields]):
     """
@@ -805,37 +823,44 @@ class StorageAccessSession(Message[_StorageAccessSessionFields]):
     ```
 
     Attributes:
-        expires_at:
-            Credential expiration. Request a new session to renew. Absent for static credentials and local paths.
+        storage_location_id:
+            Use this ID and the original requested access to renew an expiring session.
 
             ```proto
-            optional google.protobuf.Timestamp expires_at = 1;
+            optional tilebox.v1.ID storage_location_id = 1;
+            ```
+        expires_at:
+            Expiration of credentials returned in the connection. Request a new session to renew.
+
+            ```proto
+            optional google.protobuf.Timestamp expires_at = 2;
             ```
         s3:
             ```proto
-            optional workflows.v1.StorageS3Connection s3 = 2;
+            optional workflows.v1.StorageS3Connection s3 = 3;
             ```
         gcs:
             ```proto
-            optional workflows.v1.StorageGCSConnection gcs = 3;
+            optional workflows.v1.StorageGCSConnection gcs = 4;
             ```
         azure:
             ```proto
-            optional workflows.v1.StorageAzureConnection azure = 4;
+            optional workflows.v1.StorageAzureConnection azure = 5;
             ```
         local:
             ```proto
-            optional workflows.v1.StorageLocalConnection local = 5;
+            optional workflows.v1.StorageLocalConnection local = 6;
             ```
     """
 
-    __slots__ = ("expires_at", "s3", "gcs", "azure", "local")
+    __slots__ = ("storage_location_id", "expires_at", "s3", "gcs", "azure", "local")
 
     if TYPE_CHECKING:
 
         def __init__(
             self,
             *,
+            storage_location_id: ID | None = None,
             expires_at: Timestamp | None = None,
             s3: StorageS3Connection | None = None,
             gcs: StorageGCSConnection | None = None,
@@ -844,6 +869,7 @@ class StorageAccessSession(Message[_StorageAccessSessionFields]):
         ) -> None:
             pass
 
+        storage_location_id: ID | None
         expires_at: Timestamp | None
         s3: StorageS3Connection | None
         gcs: StorageGCSConnection | None
@@ -881,9 +907,47 @@ class StorageAccessPermission(Enum):
     READ = 1
     READ_WRITE = 2
 
+class StorageCredentialMode(Enum):
+    """
+    StorageCredentialMode tells a cloud client how to authenticate requests.
+
+    ```proto
+    enum workflows.v1.StorageCredentialMode
+    ```
+
+    Attributes:
+        UNSPECIFIED:
+            ```proto
+            STORAGE_CREDENTIAL_MODE_UNSPECIFIED = 0
+            ```
+        ANONYMOUS:
+            Make unsigned requests even if credentials are available locally.
+
+            ```proto
+            STORAGE_CREDENTIAL_MODE_ANONYMOUS = 1
+            ```
+        CLIENT_MANAGED:
+            Use the caller's provider credentials.
+
+            ```proto
+            STORAGE_CREDENTIAL_MODE_CLIENT_MANAGED = 2
+            ```
+        TILEBOX_MANAGED:
+            Use the credentials in the provider connection.
+
+            ```proto
+            STORAGE_CREDENTIAL_MODE_TILEBOX_MANAGED = 3
+            ```
+    """
+
+    UNSPECIFIED = 0
+    ANONYMOUS = 1
+    CLIENT_MANAGED = 2
+    TILEBOX_MANAGED = 3
+
 
 _DESC = file_desc(
-    b'\n!workflows/v1/storage_access.proto\x12\x0cworkflows.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x13tilebox/v1/id.proto"R\n\x14AWSRoleStorageAccess\x12\x19\n\x08role_arn\x18\x01 \x01(\tR\x07roleArn\x12\x1f\n\x0ballow_write\x18\x02 \x01(\x08R\nallowWrite"\x81\x01\n\x1eGCSServiceAccountStorageAccess\x12>\n\x18service_account_key_json\x18\x01 \x01(\tR\x15serviceAccountKeyJsonB\x05\xaa\x01\x02\x08\x01\x12\x1f\n\x0ballow_write\x18\x02 \x01(\x08R\nallowWrite"}\n\x1cAzureClientSecretCredentials\x12\x1b\n\ttenant_id\x18\x01 \x01(\tR\x08tenantId\x12\x1b\n\tclient_id\x18\x02 \x01(\tR\x08clientId\x12#\n\rclient_secret\x18\x03 \x01(\tR\x0cclientSecret"\x94\x01\n#AzureUserDelegationSASStorageAccess\x12L\n\x0bcredentials\x18\x01 \x01(\x0b2*.workflows.v1.AzureClientSecretCredentialsR\x0bcredentials\x12\x1f\n\x0ballow_write\x18\x02 \x01(\x08R\nallowWrite"t\n\x14AccessKeyCredentials\x12)\n\raccess_key_id\x18\x01 \x01(\tR\x0baccessKeyIdB\x05\xaa\x01\x02\x08\x01\x121\n\x11secret_access_key\x18\x02 \x01(\tR\x0fsecretAccessKeyB\x05\xaa\x01\x02\x08\x01"a\n\x19StaticS3CredentialsAccess\x12D\n\x0bcredentials\x18\x01 \x01(\x0b2".workflows.v1.AccessKeyCredentialsR\x0bcredentials"\x8c\x01\n#R2TemporaryCredentialsStorageAccess\x12D\n\x0bcredentials\x18\x01 \x01(\x0b2".workflows.v1.AccessKeyCredentialsR\x0bcredentials\x12\x1f\n\x0ballow_write\x18\x02 \x01(\x08R\nallowWrite"\x8e\x02\n\x12AWSS3StorageAccess\x124\n\tanonymous\x18\x01 \x01(\x0b2\x16.google.protobuf.EmptyR\tanonymous\x12=\n\x0eclient_managed\x18\x02 \x01(\x0b2\x16.google.protobuf.EmptyR\rclientManaged\x12=\n\x08aws_role\x18\x03 \x01(\x0b2".workflows.v1.AWSRoleStorageAccessR\x07awsRole\x12D\n\tstatic_s3\x18\x04 \x01(\x0b2\'.workflows.v1.StaticS3CredentialsAccessR\x08staticS3"\xab\x02\n\x10GCSStorageAccess\x124\n\tanonymous\x18\x01 \x01(\x0b2\x16.google.protobuf.EmptyR\tanonymous\x12=\n\x0eclient_managed\x18\x02 \x01(\x0b2\x16.google.protobuf.EmptyR\rclientManaged\x12\\\n\x13gcs_service_account\x18\x03 \x01(\x0b2,.workflows.v1.GCSServiceAccountStorageAccessR\x11gcsServiceAccount\x12D\n\tstatic_s3\x18\x04 \x01(\x0b2\'.workflows.v1.StaticS3CredentialsAccessR\x08staticS3"\xfb\x01\n\x16AzureBlobStorageAccess\x124\n\tanonymous\x18\x01 \x01(\x0b2\x16.google.protobuf.EmptyR\tanonymous\x12=\n\x0eclient_managed\x18\x02 \x01(\x0b2\x16.google.protobuf.EmptyR\rclientManaged\x12l\n\x19azure_user_delegation_sas\x18\x03 \x01(\x0b21.workflows.v1.AzureUserDelegationSASStorageAccessR\x16azureUserDelegationSas"\x83\x02\n\x0fR2StorageAccess\x12=\n\x0eclient_managed\x18\x01 \x01(\x0b2\x16.google.protobuf.EmptyR\rclientManaged\x12k\n\x18r2_temporary_credentials\x18\x02 \x01(\x0b21.workflows.v1.R2TemporaryCredentialsStorageAccessR\x16r2TemporaryCredentials\x12D\n\tstatic_s3\x18\x03 \x01(\x0b2\'.workflows.v1.StaticS3CredentialsAccessR\x08staticS3"\x9a\x01\n\x13TigrisStorageAccess\x12=\n\x0eclient_managed\x18\x01 \x01(\x0b2\x16.google.protobuf.EmptyR\rclientManaged\x12D\n\tstatic_s3\x18\x02 \x01(\x0b2\'.workflows.v1.StaticS3CredentialsAccessR\x08staticS3"\xd6\x01\n\x19S3CompatibleStorageAccess\x124\n\tanonymous\x18\x01 \x01(\x0b2\x16.google.protobuf.EmptyR\tanonymous\x12=\n\x0eclient_managed\x18\x02 \x01(\x0b2\x16.google.protobuf.EmptyR\rclientManaged\x12D\n\tstatic_s3\x18\x03 \x01(\x0b2\'.workflows.v1.StaticS3CredentialsAccessR\x08staticS3"\xa7\x02\n\x13StorageS3Connection\x12\x1a\n\x08endpoint\x18\x01 \x01(\tR\x08endpoint\x12\x16\n\x06bucket\x18\x02 \x01(\tR\x06bucket\x12\x16\n\x06region\x18\x03 \x01(\tR\x06region\x12(\n\x10force_path_style\x18\x04 \x01(\x08R\x0eforcePathStyle\x12"\n\raccess_key_id\x18\x05 \x01(\tR\x0baccessKeyId\x12*\n\x11secret_access_key\x18\x06 \x01(\tR\x0fsecretAccessKey\x12#\n\rsession_token\x18\x07 \x01(\tR\x0csessionToken\x12%\n\x0erequester_pays\x18\x08 \x01(\x08R\rrequesterPays"Q\n\x14StorageGCSConnection\x12\x16\n\x06bucket\x18\x01 \x01(\tR\x06bucket\x12!\n\x0caccess_token\x18\x02 \x01(\tR\x0baccessToken"\x92\x01\n\x16StorageAzureConnection\x12\x1a\n\x08endpoint\x18\x01 \x01(\tR\x08endpoint\x12!\n\x0caccount_name\x18\x02 \x01(\tR\x0baccountName\x12\x1c\n\tcontainer\x18\x03 \x01(\tR\tcontainer\x12\x1b\n\tsas_token\x18\x04 \x01(\tR\x08sasToken",\n\x16StorageLocalConnection\x12\x12\n\x04path\x18\x01 \x01(\tR\x04path"\x9d\x01\n!CreateStorageAccessSessionRequest\x12\x1e\n\x02id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x02id\x12\x19\n\x04slug\x18\x02 \x01(\tR\x04slugB\x05\xaa\x01\x02\x08\x01\x12=\n\x06access\x18\x03 \x01(\x0e2%.workflows.v1.StorageAccessPermissionR\x06access"\xb2\x02\n\x14StorageAccessSession\x129\n\nexpires_at\x18\x01 \x01(\x0b2\x1a.google.protobuf.TimestampR\texpiresAt\x121\n\x02s3\x18\x02 \x01(\x0b2!.workflows.v1.StorageS3ConnectionR\x02s3\x124\n\x03gcs\x18\x03 \x01(\x0b2".workflows.v1.StorageGCSConnectionR\x03gcs\x12:\n\x05azure\x18\x04 \x01(\x0b2$.workflows.v1.StorageAzureConnectionR\x05azure\x12:\n\x05local\x18\x05 \x01(\x0b2$.workflows.v1.StorageLocalConnectionR\x05local*\x92\x01\n\x17StorageAccessPermission\x12)\n%STORAGE_ACCESS_PERMISSION_UNSPECIFIED\x10\x00\x12"\n\x1eSTORAGE_ACCESS_PERMISSION_READ\x10\x01\x12(\n$STORAGE_ACCESS_PERMISSION_READ_WRITE\x10\x02B\x05\x92\x03\x02\x08\x02b\x08editionsp\xe8\x07',
+    b'\n!workflows/v1/storage_access.proto\x12\x0cworkflows.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x13tilebox/v1/id.proto"R\n\x14AWSRoleStorageAccess\x12\x19\n\x08role_arn\x18\x01 \x01(\tR\x07roleArn\x12\x1f\n\x0ballow_write\x18\x02 \x01(\x08R\nallowWrite"\x81\x01\n\x1eGCSServiceAccountStorageAccess\x12>\n\x18service_account_key_json\x18\x01 \x01(\tR\x15serviceAccountKeyJsonB\x05\xaa\x01\x02\x08\x01\x12\x1f\n\x0ballow_write\x18\x02 \x01(\x08R\nallowWrite"}\n\x1cAzureClientSecretCredentials\x12\x1b\n\ttenant_id\x18\x01 \x01(\tR\x08tenantId\x12\x1b\n\tclient_id\x18\x02 \x01(\tR\x08clientId\x12#\n\rclient_secret\x18\x03 \x01(\tR\x0cclientSecret"\x94\x01\n#AzureUserDelegationSASStorageAccess\x12L\n\x0bcredentials\x18\x01 \x01(\x0b2*.workflows.v1.AzureClientSecretCredentialsR\x0bcredentials\x12\x1f\n\x0ballow_write\x18\x02 \x01(\x08R\nallowWrite"t\n\x14AccessKeyCredentials\x12)\n\raccess_key_id\x18\x01 \x01(\tR\x0baccessKeyIdB\x05\xaa\x01\x02\x08\x01\x121\n\x11secret_access_key\x18\x02 \x01(\tR\x0fsecretAccessKeyB\x05\xaa\x01\x02\x08\x01"a\n\x19StaticS3CredentialsAccess\x12D\n\x0bcredentials\x18\x01 \x01(\x0b2".workflows.v1.AccessKeyCredentialsR\x0bcredentials"\x8c\x01\n#R2TemporaryCredentialsStorageAccess\x12D\n\x0bcredentials\x18\x01 \x01(\x0b2".workflows.v1.AccessKeyCredentialsR\x0bcredentials\x12\x1f\n\x0ballow_write\x18\x02 \x01(\x08R\nallowWrite"\x8e\x02\n\x12AWSS3StorageAccess\x124\n\tanonymous\x18\x01 \x01(\x0b2\x16.google.protobuf.EmptyR\tanonymous\x12=\n\x0eclient_managed\x18\x02 \x01(\x0b2\x16.google.protobuf.EmptyR\rclientManaged\x12=\n\x08aws_role\x18\x03 \x01(\x0b2".workflows.v1.AWSRoleStorageAccessR\x07awsRole\x12D\n\tstatic_s3\x18\x04 \x01(\x0b2\'.workflows.v1.StaticS3CredentialsAccessR\x08staticS3"\xab\x02\n\x10GCSStorageAccess\x124\n\tanonymous\x18\x01 \x01(\x0b2\x16.google.protobuf.EmptyR\tanonymous\x12=\n\x0eclient_managed\x18\x02 \x01(\x0b2\x16.google.protobuf.EmptyR\rclientManaged\x12\\\n\x13gcs_service_account\x18\x03 \x01(\x0b2,.workflows.v1.GCSServiceAccountStorageAccessR\x11gcsServiceAccount\x12D\n\tstatic_s3\x18\x04 \x01(\x0b2\'.workflows.v1.StaticS3CredentialsAccessR\x08staticS3"\xfb\x01\n\x16AzureBlobStorageAccess\x124\n\tanonymous\x18\x01 \x01(\x0b2\x16.google.protobuf.EmptyR\tanonymous\x12=\n\x0eclient_managed\x18\x02 \x01(\x0b2\x16.google.protobuf.EmptyR\rclientManaged\x12l\n\x19azure_user_delegation_sas\x18\x03 \x01(\x0b21.workflows.v1.AzureUserDelegationSASStorageAccessR\x16azureUserDelegationSas"\x83\x02\n\x0fR2StorageAccess\x12=\n\x0eclient_managed\x18\x01 \x01(\x0b2\x16.google.protobuf.EmptyR\rclientManaged\x12k\n\x18r2_temporary_credentials\x18\x02 \x01(\x0b21.workflows.v1.R2TemporaryCredentialsStorageAccessR\x16r2TemporaryCredentials\x12D\n\tstatic_s3\x18\x03 \x01(\x0b2\'.workflows.v1.StaticS3CredentialsAccessR\x08staticS3"\x9a\x01\n\x13TigrisStorageAccess\x12=\n\x0eclient_managed\x18\x01 \x01(\x0b2\x16.google.protobuf.EmptyR\rclientManaged\x12D\n\tstatic_s3\x18\x02 \x01(\x0b2\'.workflows.v1.StaticS3CredentialsAccessR\x08staticS3"\xd6\x01\n\x19S3CompatibleStorageAccess\x124\n\tanonymous\x18\x01 \x01(\x0b2\x16.google.protobuf.EmptyR\tanonymous\x12=\n\x0eclient_managed\x18\x02 \x01(\x0b2\x16.google.protobuf.EmptyR\rclientManaged\x12D\n\tstatic_s3\x18\x03 \x01(\x0b2\'.workflows.v1.StaticS3CredentialsAccessR\x08staticS3"\xf5\x02\n\x13StorageS3Connection\x12\x1a\n\x08endpoint\x18\x01 \x01(\tR\x08endpoint\x12\x16\n\x06bucket\x18\x02 \x01(\tR\x06bucket\x12\x16\n\x06region\x18\x03 \x01(\tR\x06region\x12(\n\x10force_path_style\x18\x04 \x01(\x08R\x0eforcePathStyle\x12"\n\raccess_key_id\x18\x05 \x01(\tR\x0baccessKeyId\x12*\n\x11secret_access_key\x18\x06 \x01(\tR\x0fsecretAccessKey\x12#\n\rsession_token\x18\x07 \x01(\tR\x0csessionToken\x12%\n\x0erequester_pays\x18\x08 \x01(\x08R\rrequesterPays\x12L\n\x0fcredential_mode\x18\t \x01(\x0e2#.workflows.v1.StorageCredentialModeR\x0ecredentialMode"\x9f\x01\n\x14StorageGCSConnection\x12\x16\n\x06bucket\x18\x01 \x01(\tR\x06bucket\x12!\n\x0caccess_token\x18\x02 \x01(\tR\x0baccessToken\x12L\n\x0fcredential_mode\x18\x03 \x01(\x0e2#.workflows.v1.StorageCredentialModeR\x0ecredentialMode"\xe0\x01\n\x16StorageAzureConnection\x12\x1a\n\x08endpoint\x18\x01 \x01(\tR\x08endpoint\x12!\n\x0caccount_name\x18\x02 \x01(\tR\x0baccountName\x12\x1c\n\tcontainer\x18\x03 \x01(\tR\tcontainer\x12\x1b\n\tsas_token\x18\x04 \x01(\tR\x08sasToken\x12L\n\x0fcredential_mode\x18\x05 \x01(\x0e2#.workflows.v1.StorageCredentialModeR\x0ecredentialMode",\n\x16StorageLocalConnection\x12\x12\n\x04path\x18\x01 \x01(\tR\x04path"\x9d\x01\n!CreateStorageAccessSessionRequest\x12\x1e\n\x02id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x02id\x12\x19\n\x04slug\x18\x02 \x01(\tR\x04slugB\x05\xaa\x01\x02\x08\x01\x12=\n\x06access\x18\x03 \x01(\x0e2%.workflows.v1.StorageAccessPermissionR\x06access"\xf2\x02\n\x14StorageAccessSession\x12>\n\x13storage_location_id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x11storageLocationId\x129\n\nexpires_at\x18\x02 \x01(\x0b2\x1a.google.protobuf.TimestampR\texpiresAt\x121\n\x02s3\x18\x03 \x01(\x0b2!.workflows.v1.StorageS3ConnectionR\x02s3\x124\n\x03gcs\x18\x04 \x01(\x0b2".workflows.v1.StorageGCSConnectionR\x03gcs\x12:\n\x05azure\x18\x05 \x01(\x0b2$.workflows.v1.StorageAzureConnectionR\x05azure\x12:\n\x05local\x18\x06 \x01(\x0b2$.workflows.v1.StorageLocalConnectionR\x05local*\x92\x01\n\x17StorageAccessPermission\x12)\n%STORAGE_ACCESS_PERMISSION_UNSPECIFIED\x10\x00\x12"\n\x1eSTORAGE_ACCESS_PERMISSION_READ\x10\x01\x12(\n$STORAGE_ACCESS_PERMISSION_READ_WRITE\x10\x02*\xc0\x01\n\x15StorageCredentialMode\x12\'\n#STORAGE_CREDENTIAL_MODE_UNSPECIFIED\x10\x00\x12%\n!STORAGE_CREDENTIAL_MODE_ANONYMOUS\x10\x01\x12*\n&STORAGE_CREDENTIAL_MODE_CLIENT_MANAGED\x10\x02\x12+\n\'STORAGE_CREDENTIAL_MODE_TILEBOX_MANAGED\x10\x03B\x05\x92\x03\x02\x08\x02b\x08editionsp\xe8\x07',
     [
         empty_pb.desc(),
         timestamp_pb.desc(),
@@ -910,6 +974,7 @@ _DESC = file_desc(
         "CreateStorageAccessSessionRequest": CreateStorageAccessSessionRequest,
         "StorageAccessSession": StorageAccessSession,
         "StorageAccessPermission": StorageAccessPermission,
+        "StorageCredentialMode": StorageCredentialMode,
     },
 )
 

@@ -43,17 +43,18 @@ in `self.trigger.storage_location_id` and the relative path in `self.trigger.obj
 import obstore
 from tilebox.storage import Client
 
-with Client() as storage:
-    locations = storage.locations()
-    metadata = storage.location("scene-archive")
-    manifest = storage.read_bytes("scene-archive", "scene/manifest.json")
-    bucket = storage.open_obstore("scene-archive", access="read_write")
-    obstore.put(bucket, "scene/manifest-copy.json", manifest)
+storage = Client()
+locations = storage.locations()
+metadata = storage.location("scene-archive")
+manifest = storage.read_bytes("scene-archive", "scene/manifest.json")
+bucket = storage.open_obstore("scene-archive", access="read_write")
+obstore.put(bucket, "scene/manifest-copy.json", manifest)
 ```
 
-`open_obstore()` returns a native obstore store. Anonymous locations use unsigned requests;
-client-managed locations use the provider credentials on your machine. For Tilebox-managed
-credentials, the client requests a session and refreshes expiring credentials on demand.
+`open_obstore()` requests one access session and returns a native obstore store. Anonymous
+locations use unsigned requests; client-managed locations use the provider credentials on your
+machine. For temporary Tilebox credentials, obstore caches the credentials and calls the SDK
+for a new session when it needs one. Renewals use the location UUID and the original `access`.
 `access` defaults to `"read"`. The requested permission does not restrict an ambient or static
 credential's own permissions. Local directories must be accessible on the machine running Python.
 
@@ -71,10 +72,10 @@ from tilebox.storage.aio import Client
 
 
 async def load_manifest():
-    async with Client() as storage:
-        bucket = await storage.open_obstore("scene-archive")
-        result = await obstore.get_async(bucket, "scene/manifest.json")
-        return bytes(await result.bytes_async())
+    storage = Client()
+    bucket = await storage.open_obstore("scene-archive")
+    result = await obstore.get_async(bucket, "scene/manifest.json")
+    return bytes(await result.bytes_async())
 ```
 
 ## Quickstart
