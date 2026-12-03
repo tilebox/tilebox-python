@@ -459,7 +459,7 @@ def test_sync_location_helpers(location: str | UUID, tmp_path: Path) -> None:
         assert b"".join(assert_type(client.iter_bytes(location, "file"), Iterator[bytes])) == b"hello"
         assert assert_type(client.download(location, "file", destination=target), Path) == target
         assert target.read_bytes() == b"hello"
-        lookup.assert_called_with(location)
+        lookup.assert_called_with(location, write=False)
         lookup.reset_mock()
         with pytest.raises(ValueError, match="bucket-relative"):
             client.read_bytes(location, "/file")
@@ -485,4 +485,4 @@ async def test_async_location_helpers(location: str | UUID, tmp_path: Path) -> N
         with patch("async_geotiff.GeoTIFF.open", new_callable=AsyncMock) as opened:
             await client.open_geotiff(location, "file")
             opened.assert_awaited_once_with("file", store=store, prefetch=32768, multiplier=2.0)
-        lookup.assert_awaited_with(location)
+        lookup.assert_awaited_with(location, write=False)

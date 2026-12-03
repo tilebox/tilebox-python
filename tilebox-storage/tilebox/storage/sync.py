@@ -46,7 +46,16 @@ class _BlockingCredentials:
 
 
 class Client(SyncLocations, AssetResolver):
-    """Read dataset assets or objects in registered storage locations."""
+    """Read dataset assets and open saved storage locations.
+
+    Args:
+        url: Tilebox API URL. Defaults to `TILEBOX_API_URL` or `https://api.tilebox.com`.
+        token: Tilebox API key. Defaults to `TILEBOX_API_KEY`.
+        transport: Protocol for Tilebox API calls: `http2` (default), `http1`, or `grpc`.
+        interceptors: Connect interceptors for Tilebox API calls.
+        policy: Preference order for choosing between an asset's locations.
+        s3_credentials: S3 credential providers keyed by asset authentication scheme name.
+    """
 
     def __init__(  # noqa: PLR0913
         self,
@@ -69,7 +78,7 @@ class Client(SyncLocations, AssetResolver):
     def _object(self, asset: Asset | str | UUID, path: str | None) -> tuple[ObjectStore, str]:
         if isinstance(asset, (str, UUID)):
             path = object_path(path)
-            return self.open_obstore(asset), path
+            return self.open_obstore(asset, write=False), path
         if path is not None:
             raise TypeError("an asset already identifies its object path")
         resolved = self.resolve(asset)
@@ -80,7 +89,13 @@ class Client(SyncLocations, AssetResolver):
     @overload
     def read_bytes(self, location: str | UUID, path: str, /, *, max_bytes: int | None = None) -> bytes: ...
     def read_bytes(self, asset: Asset | str | UUID, path: str | None = None, *, max_bytes: int | None = None) -> bytes:
-        """Read an object, checking its reported and actual sizes against max_bytes."""
+        """Read the entire object into memory as bytes.
+
+        Args:
+            asset: A dataset asset, or a saved location's slug or UUID followed by `path`.
+            path: Bucket-relative object key. Omit when passing a dataset asset.
+            max_bytes: Raise `ValueError` if the object exceeds this size. `None` sets no limit.
+        """
         import obstore  # noqa: PLC0415
 
         store, key = self._object(asset, path)
@@ -99,7 +114,12 @@ class Client(SyncLocations, AssetResolver):
     @overload
     def iter_bytes(self, location: str | UUID, path: str, /) -> Iterator[bytes]: ...
     def iter_bytes(self, asset: Asset | str | UUID, path: str | None = None) -> Iterator[bytes]:
-        """Stream an object as provider-dependent byte chunks."""
+        """Iterate over the object's bytes in chunks. Chunk sizes depend on the provider.
+
+        Args:
+            asset: A dataset asset, or a saved location's slug or UUID followed by `path`.
+            path: Bucket-relative object key. Omit when passing a dataset asset.
+        """
         return self._chunks(asset, path)
 
     def _chunks(self, asset: Asset | str | UUID, path: str | None) -> Iterator[bytes]:
@@ -125,7 +145,15 @@ class Client(SyncLocations, AssetResolver):
         *,
         overwrite: bool = False,
     ) -> Path:
-        """Atomically download an object to an exact local file path."""
+        """Download an object and return the local file path once the download is complete.
+
+        Args:
+            asset: A dataset asset, or a saved location's slug or UUID followed by `path`.
+            path: Bucket-relative object key. For a dataset asset, pass only the destination.
+            destination: Local file path, including the filename. Missing parent directories are created.
+            overwrite: Replace an existing file after a successful download. Defaults to `False`,
+                which raises `FileExistsError` if the destination exists.
+        """
         key, target = download_paths(asset, path, destination)
         with atomic_output(target, overwrite=overwrite) as output:
             for chunk in self._chunks(asset, key):

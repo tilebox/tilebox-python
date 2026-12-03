@@ -25,14 +25,27 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class AssetAccessPolicy:
-    """Policy controlling deterministic asset-location selection."""
+    """Choose which asset location to try first.
+
+    Args:
+        preferred_schemes: URL schemes in order of preference. Unlisted schemes are tried last.
+    """
 
     preferred_schemes: tuple[str, ...] = ("file", "s3", "gs", "gcs", "az", "azure", "abfs", "abfss", "https", "http")
 
 
 @dataclass(frozen=True, slots=True)
 class ResolvedAsset:
-    """A resolved asset location ready for object-level access."""
+    """A dataset asset and the location selected for reading it.
+
+    Attributes:
+        asset: Original dataset asset.
+        location: Selected primary or alternate location.
+        store: Object store for the selected location.
+        path: Object key to use with `store`.
+        storage_scheme: Selected storage metadata, if available.
+        authentication_scheme: Selected authentication metadata, if available.
+    """
 
     asset: Asset
     location: AssetLocation
@@ -62,7 +75,17 @@ class AssetResolver:
         self._stores_lock = threading.Lock()
 
     def resolve(self, asset: Asset) -> ResolvedAsset:
-        """Select the highest-ranked supported asset location without making a network request."""
+        """Select a supported asset location without making a network request.
+
+        Args:
+            asset: Dataset asset with a primary location and optional alternates.
+
+        Returns:
+            The selected location, its object store, and the path within that store.
+
+        Raises:
+            ValueError: If no location can be opened with the configured backends and credentials.
+        """
         candidates = [("primary", asset.primary), *asset.alternates.items()]
         rank = {scheme: index for index, scheme in enumerate(self.policy.preferred_schemes)}
         candidates.sort(key=lambda item: rank.get(urlsplit(item[1].href).scheme.lower() or "file", len(rank)))

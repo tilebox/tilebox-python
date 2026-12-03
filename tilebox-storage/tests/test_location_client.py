@@ -181,7 +181,7 @@ def test_sync_location_session(tmp_path: Path) -> None:
         client.open_obstore("anonymous")
     trigger = client.location(_ID)
     assert (trigger.slug, trigger.default_prefix) == ("trigger-bucket", "scenes/raw/")
-    store = client.open_obstore(str(_ID), access="read_write")
+    store = client.open_obstore(str(_ID), write=True)
     assert client.read_bytes(_ID, "test.txt") == b"trigger"
     obstore.put(store, "written.txt", b"result")
     assert (tmp_path / "slug" / "written.txt").read_bytes() == b"result"
@@ -198,7 +198,7 @@ async def test_async_location_session(tmp_path: Path) -> None:
     trigger = await client.location(_ID)
     assert (trigger.slug, trigger.default_prefix) == ("trigger-bucket", "scenes/raw/")
     assert (await client.location(_ID)).id == _ID
-    store = await client.open_obstore(str(_ID), access="read_write")
+    store = await client.open_obstore(str(_ID), write=True)
     assert await client.download(_ID, "test.txt", tmp_path / "download") == tmp_path / "download"
     await obstore.put_async(store, "written.txt", b"result")
     assert (tmp_path / "slug" / "written.txt").read_bytes() == b"result"
@@ -207,16 +207,27 @@ async def test_async_location_session(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("write", "permission"),
+    [
+        (None, access.StorageAccessPermission.UNSPECIFIED),
+        (False, access.StorageAccessPermission.READ),
+        (True, access.StorageAccessPermission.READ_WRITE),
+    ],
+)
 async def test_open_by_slug_renews_by_id_and_caches_credentials(
-    location_service: list[object], *, asynchronous: bool
+    location_service: list[object],
+    *,
+    asynchronous: bool,
+    write: bool | None,
+    permission: access.StorageAccessPermission,
 ) -> None:
-    permission = access.StorageAccessPermission.READ_WRITE
     initial = access.CreateStorageAccessSessionRequest(slug="managed", access=permission)
     renewal = access.CreateStorageAccessSessionRequest(id=must_uuid_to_uuid_message(_MANAGED_ID), access=permission)
     lifetime = timedelta(seconds=1)
     if asynchronous:
         aio = AsyncClient(transport="http1")
-        store = await aio.open_obstore("managed", access="read_write")
+        store = await aio.open_obstore("managed", write=write)
         assert isinstance(store, S3Store)
         assert "X-Amz-Credential=seed%2F" in await obstore.sign_async(store, "GET", "key", lifetime)
         assert location_service == [initial]
@@ -224,7 +235,7 @@ async def test_open_by_slug_renews_by_id_and_caches_credentials(
             assert "X-Amz-Credential=renewed%2F" in await obstore.sign_async(store, "GET", "key", lifetime)
     else:
         client = Client(transport="http1")
-        store = client.open_obstore("managed", access="read_write")
+        store = client.open_obstore("managed", write=write)
         assert isinstance(store, S3Store)
         assert "X-Amz-Credential=seed%2F" in obstore.sign(store, "GET", "key", lifetime)
         assert location_service == [initial]

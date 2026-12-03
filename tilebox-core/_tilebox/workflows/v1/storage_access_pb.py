@@ -788,7 +788,8 @@ class CreateStorageAccessSessionRequest(Message[_CreateStorageAccessSessionReque
             optional string slug = 2;
             ```
         access:
-            Delegated writes require allow_write. Static keys retain their existing permissions.
+            Omit to use the configured delegated permissions. Explicit read-write requires allow_write.
+            Static keys, client-managed credentials, anonymous access, and local paths retain their existing permissions.
 
             ```proto
             workflows.v1.StorageAccessPermission access = 3;
@@ -886,6 +887,8 @@ class StorageAccessPermission(Enum):
 
     Attributes:
         UNSPECIFIED:
+            Use read-write when the location allows delegated writes, otherwise read.
+
             ```proto
             STORAGE_ACCESS_PERMISSION_UNSPECIFIED = 0
             ```

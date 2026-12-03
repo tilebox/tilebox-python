@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Self
 from uuid import UUID
 
 from protobuf.wkt.google.protobuf.empty_pb import Empty
@@ -33,12 +33,17 @@ if TYPE_CHECKING:
     from connectrpc.interceptor import Interceptor, InterceptorSync
     from obstore.store import ObjectStore
 
-Access = Literal["read", "read_write"]
-
 
 @dataclass(frozen=True, slots=True)
 class StorageLocation:
-    """Saved resource coordinates and public access settings, without stored credentials."""
+    """Metadata for a saved storage location.
+
+    Attributes:
+        id: Stable location UUID.
+        slug: Name used to look up the location in the API.
+        name: Display name.
+        reference: Provider settings without stored credentials.
+    """
 
     id: UUID
     slug: str
@@ -52,6 +57,11 @@ class StorageLocation:
 
     @classmethod
     def from_message(cls, location: pb.StorageLocation) -> Self:
+        """Convert a Tilebox API location to its Python representation.
+
+        Args:
+            location: Storage location returned by the API.
+        """
         if location.reference is None:
             raise ValueError("Storage location response has no reference")
         return cls(uuid_message_to_uuid(location.id), location.slug, location.name, location.reference)
@@ -59,6 +69,14 @@ class StorageLocation:
 
 @dataclass(frozen=True, slots=True)
 class TriggeredJob:
+    """A job submitted in response to a storage event.
+
+    Attributes:
+        job_id: UUID of the submitted job.
+        automation_id: UUID of the automation that submitted it.
+        glob_pattern: Object-key pattern that matched the event.
+    """
+
     job_id: UUID
     automation_id: UUID
     glob_pattern: str
@@ -66,6 +84,18 @@ class TriggeredJob:
 
 @dataclass(frozen=True, slots=True)
 class StorageSubscriptionEvent:
+    """An object event received by a storage subscription.
+
+    Attributes:
+        id: Event UUID, usable as a `list_events` cursor.
+        object_key: Bucket-relative key of the affected object.
+        type: Kind of storage event.
+        event_time: Time reported by the provider, if available.
+        received_at: Time Tilebox received the event.
+        triggered_jobs: Jobs submitted in response to this event.
+        storage_subscription_id: UUID of the subscription that received the event.
+    """
+
     id: UUID
     object_key: str
     type: StorageEventType
@@ -76,6 +106,11 @@ class StorageSubscriptionEvent:
 
     @classmethod
     def from_message(cls, event: pb.StorageSubscriptionEvent) -> Self:
+        """Convert a Tilebox API event to its Python representation.
+
+        Args:
+            event: Storage subscription event returned by the API.
+        """
         return cls(
             id=uuid_message_to_uuid(event.id),
             object_key=event.object_key,
@@ -115,10 +150,16 @@ def _validated_slug(slug: str) -> str:
     return slug
 
 
-def _session_request(slug: str | UUID, access: Access) -> CreateStorageAccessSessionRequest:
-    if access not in ("read", "read_write"):
-        raise ValueError("access must be 'read' or 'read_write'")
-    permission = StorageAccessPermission.READ if access == "read" else StorageAccessPermission.READ_WRITE
+def _session_request(slug: str | UUID, write: bool | None) -> CreateStorageAccessSessionRequest:
+    match write:
+        case None:
+            permission = StorageAccessPermission.UNSPECIFIED
+        case True:
+            permission = StorageAccessPermission.READ_WRITE
+        case False:
+            permission = StorageAccessPermission.READ
+        case _:
+            raise TypeError("write must be True, False, or None")
     if isinstance(slug, UUID):
         return CreateStorageAccessSessionRequest(id=must_uuid_to_uuid_message(slug), access=permission)
     return CreateStorageAccessSessionRequest(slug=_validated_slug(slug), access=permission)
@@ -158,22 +199,40 @@ class SyncLocations:
         return [StorageLocation.from_message(item) for item in response.locations]
 
     def location(self, slug: str | UUID) -> StorageLocation:
-        """Find a location by slug, or by the UUID from a storage event."""
+        """Fetch metadata for a saved storage location.
+
+        Args:
+            slug: The location's slug as a string, or its ID as a UUID.
+        """
         return StorageLocation.from_message(self._service.get_storage_location(_lookup(slug)))
 
     def list_events(
         self, slug: str, *, limit: int = 100, starting_after: StorageSubscriptionEvent | UUID | None = None
     ) -> list[StorageSubscriptionEvent]:
-        """List up to `limit` events (1-100), newest first. Pass the last event or its ID to continue."""
+        """List a location's subscription events, newest first.
+
+        Args:
+            slug: The storage location's slug.
+            limit: Maximum number of events to return, from 1 to 100. Defaults to 100.
+            starting_after: Last event from the previous list, or its UUID. Omit to start at the newest event.
+        """
         response = self._service.list_storage_subscription_events(_events_request(slug, limit, starting_after))
         return [StorageSubscriptionEvent.from_message(event) for event in response.events]
 
-    def open_obstore(self, slug: str | UUID, *, access: Access = "read") -> ObjectStore:
-        """Open the registered bucket, container or directory with its configured access."""
+    def open_obstore(self, slug: str | UUID, *, write: bool | None = None) -> ObjectStore:
+        """Open a saved storage location as an obstore store.
+
+        Args:
+            slug: The location's slug or UUID.
+            write: For delegated credentials, `None` (the default) lets the backend choose the
+                maximum permissions the location allows: read-write if enabled, otherwise read-only.
+                `True` requires read-write access and fails if writes are disabled. `False` requests
+                read-only access. This setting has no effect on other credentials or local paths.
+        """
         from tilebox.storage._location_stores import session_store  # noqa: PLC0415
 
         create_session = self._service.create_storage_access_session
-        request = _session_request(slug, access)
+        request = _session_request(slug, write)
         session = create_session(request)
         return session_store(session, partial(create_session, _renewal_request(session, request)))
 
@@ -205,22 +264,40 @@ class AsyncLocations:
         return [StorageLocation.from_message(item) for item in result.locations]
 
     async def location(self, slug: str | UUID) -> StorageLocation:
-        """Find a location by slug, or by the UUID from a storage event."""
+        """Fetch metadata for a saved storage location.
+
+        Args:
+            slug: The location's slug as a string, or its ID as a UUID.
+        """
         return StorageLocation.from_message(await self._service.get_storage_location(_lookup(slug)))
 
     async def list_events(
         self, slug: str, *, limit: int = 100, starting_after: StorageSubscriptionEvent | UUID | None = None
     ) -> list[StorageSubscriptionEvent]:
-        """List up to `limit` events (1-100), newest first. Pass the last event or its ID to continue."""
+        """List a location's subscription events, newest first.
+
+        Args:
+            slug: The storage location's slug.
+            limit: Maximum number of events to return, from 1 to 100. Defaults to 100.
+            starting_after: Last event from the previous list, or its UUID. Omit to start at the newest event.
+        """
         response = await self._service.list_storage_subscription_events(_events_request(slug, limit, starting_after))
         return [StorageSubscriptionEvent.from_message(event) for event in response.events]
 
-    async def open_obstore(self, slug: str | UUID, *, access: Access = "read") -> ObjectStore:
-        """Open the registered bucket, container or directory with its configured access."""
+    async def open_obstore(self, slug: str | UUID, *, write: bool | None = None) -> ObjectStore:
+        """Open a saved storage location as an obstore store.
+
+        Args:
+            slug: The location's slug or UUID.
+            write: For delegated credentials, `None` (the default) lets the backend choose the
+                maximum permissions the location allows: read-write if enabled, otherwise read-only.
+                `True` requires read-write access and fails if writes are disabled. `False` requests
+                read-only access. This setting has no effect on other credentials or local paths.
+        """
         from tilebox.storage._location_stores import session_store  # noqa: PLC0415
 
         create_session = self._service.create_storage_access_session
-        request = _session_request(slug, access)
+        request = _session_request(slug, write)
         session = await create_session(request)
         return session_store(session, partial(create_session, _renewal_request(session, request)))
 

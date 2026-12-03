@@ -15,7 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tilebox-storage`: Open a saved location by slug as a native obstore store with `Client.open_obstore()`
   in the blocking or async client. Both clients can read, stream, or download a dataset asset or a
   saved location's object. Opening a store requires one session request; obstore renews temporary
-  credentials on demand using the location UUID. Signed AWS S3
+  credentials on demand using the location UUID. By default, delegated credentials can write and delete
+  objects if the location allows writes. Pass `write=False` for read-only credentials or `write=True`
+  to require delegated writes. Signed AWS S3
   requests honor the location's Requester Pays configuration. `StorageLocation.default_prefix`
   reports the starting folder for browsing; object keys remain bucket-relative.
 

@@ -47,16 +47,20 @@ storage = Client()
 locations = storage.locations()
 metadata = storage.location("scene-archive")
 manifest = storage.read_bytes("scene-archive", "scene/manifest.json")
-bucket = storage.open_obstore("scene-archive", access="read_write")
+bucket = storage.open_obstore("scene-archive", write=True)
 obstore.put(bucket, "scene/manifest-copy.json", manifest)
 ```
 
 `open_obstore()` requests one access session and returns a native obstore store. Anonymous
 locations use unsigned requests; client-managed locations use the provider credentials on your
 machine. For temporary Tilebox credentials, obstore caches the credentials and calls the SDK
-for a new session when it needs one. Renewals use the location UUID and the original `access`.
-`access` defaults to `"read"`. The requested permission does not restrict an ambient or static
-credential's own permissions. Local directories must be accessible on the machine running Python.
+for a new session when it needs one. Renewals use the location UUID and the original `write` setting.
+
+By default, delegated credentials allow writes (including deletes) if the location enables them,
+and reads only otherwise. Pass `write=True` to fail when delegated writes are disabled, or
+`write=False` to request read-only credentials. Read helpers such as `read_bytes` always request
+read-only credentials. `write` has no effect on static keys, client-managed credentials, anonymous
+access, or local filesystem permissions.
 
 For AWS S3 locations with Requester Pays enabled, obstore signs requests with
 `x-amz-request-payer: requester`. AWS can charge the account whose credentials sign the request.

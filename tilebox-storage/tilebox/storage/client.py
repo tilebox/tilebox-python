@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, overload
 
 from anyio import wrap_file
 
-from tilebox.storage._locations import Access, AsyncLocations
+from tilebox.storage._locations import AsyncLocations
 from tilebox.storage._objects import (
     AssetAccessPolicy,
     AssetResolver,
@@ -35,12 +35,12 @@ if TYPE_CHECKING:
 
 class _AsyncReads(AssetResolver, ABC):
     @abstractmethod
-    async def open_obstore(self, slug: str | uuid.UUID, *, access: Access = "read") -> ObjectStore: ...
+    async def open_obstore(self, slug: str | uuid.UUID, *, write: bool | None = None) -> ObjectStore: ...
 
     async def _object(self, asset: Asset | str | uuid.UUID, path: str | None) -> tuple[ObjectStore, str]:
         if isinstance(asset, (str, uuid.UUID)):
             path = object_path(path)
-            return await self.open_obstore(asset), path
+            return await self.open_obstore(asset, write=False), path
         if path is not None:
             raise TypeError("an asset already identifies its object path")
         resolved = self.resolve(asset)
@@ -53,7 +53,13 @@ class _AsyncReads(AssetResolver, ABC):
     async def read_bytes(
         self, asset: Asset | str | uuid.UUID, path: str | None = None, *, max_bytes: int | None = None
     ) -> bytes:
-        """Read an object, checking its reported and actual sizes against max_bytes."""
+        """Read the entire object into memory as bytes.
+
+        Args:
+            asset: A dataset asset, or a saved location's slug or UUID followed by `path`.
+            path: Bucket-relative object key. Omit when passing a dataset asset.
+            max_bytes: Raise `ValueError` if the object exceeds this size. `None` sets no limit.
+        """
         import obstore  # noqa: PLC0415
 
         store, key = await self._object(asset, path)
@@ -72,7 +78,12 @@ class _AsyncReads(AssetResolver, ABC):
     @overload
     def iter_bytes(self, location: str | uuid.UUID, path: str, /) -> AsyncIterator[bytes]: ...
     def iter_bytes(self, asset: Asset | str | uuid.UUID, path: str | None = None) -> AsyncIterator[bytes]:
-        """Stream an object as provider-dependent byte chunks."""
+        """Iterate over the object's bytes asynchronously. Chunk sizes depend on the provider.
+
+        Args:
+            asset: A dataset asset, or a saved location's slug or UUID followed by `path`.
+            path: Bucket-relative object key. Omit when passing a dataset asset.
+        """
         return self._chunks(asset, path)
 
     async def _chunks(self, asset: Asset | str | uuid.UUID, path: str | None) -> AsyncIterator[bytes]:
@@ -99,7 +110,15 @@ class _AsyncReads(AssetResolver, ABC):
         *,
         overwrite: bool = False,
     ) -> Path:
-        """Atomically download an object to an exact local file path."""
+        """Download an object and return the local file path once the download is complete.
+
+        Args:
+            asset: A dataset asset, or a saved location's slug or UUID followed by `path`.
+            path: Bucket-relative object key. For a dataset asset, pass only the destination.
+            destination: Local file path, including the filename. Missing parent directories are created.
+            overwrite: Replace an existing file after a successful download. Defaults to `False`,
+                which raises `FileExistsError` if the destination exists.
+        """
         key, target = download_paths(asset, path, destination)
         with atomic_output(target, overwrite=overwrite) as output:
             writer = wrap_file(output)
@@ -124,7 +143,8 @@ class _AsyncReads(AssetResolver, ABC):
         """Open a GeoTIFF without reading pixel data.
 
         Args:
-            asset: GeoTIFF asset to resolve and open.
+            asset: A GeoTIFF dataset asset, or a saved location's slug or UUID followed by `path`.
+            path: Bucket-relative object key. Omit when passing a dataset asset.
             prefetch: Number of bytes initially fetched to parse TIFF metadata.
             multiplier: Growth factor for subsequent metadata range requests.
 
@@ -147,7 +167,16 @@ class _AsyncReads(AssetResolver, ABC):
 
 
 class Client(AsyncLocations, _AsyncReads):
-    """Read assets or registered storage location objects asynchronously."""
+    """Read dataset assets and open saved storage locations asynchronously.
+
+    Args:
+        url: Tilebox API URL. Defaults to `TILEBOX_API_URL` or `https://api.tilebox.com`.
+        token: Tilebox API key. Defaults to `TILEBOX_API_KEY`.
+        transport: Protocol for Tilebox API calls: `http2` (default), `http1`, or `grpc`.
+        interceptors: Connect interceptors for Tilebox API calls.
+        policy: Preference order for choosing between an asset's locations.
+        s3_credentials: S3 credential providers keyed by asset authentication scheme name.
+    """
 
     def __init__(  # noqa: PLR0913
         self,
@@ -166,9 +195,8 @@ class Client(AsyncLocations, _AsyncReads):
 class _StandaloneReads(_AsyncReads):
     """Share resolved asset stores, never an API key or event loop's HTTP transport."""
 
-    async def open_obstore(self, slug: str | uuid.UUID, *, access: Access = "read") -> ObjectStore:
-        async with AsyncLocations() as locations:
-            return await locations.open_obstore(slug, access=access)
+    async def open_obstore(self, slug: str | uuid.UUID, *, write: bool | None = None) -> ObjectStore:
+        return await AsyncLocations().open_obstore(slug, write=write)
 
 
 _reads = _StandaloneReads()
