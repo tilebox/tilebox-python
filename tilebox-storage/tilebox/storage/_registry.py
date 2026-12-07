@@ -4,10 +4,10 @@ Plugins resolve metadata without I/O. Store construction and credential fetching
 are separate: the client caches stores, and obstore refreshes their credentials.
 """
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from obstore.store import ObjectStore, S3CredentialProvider
@@ -72,17 +72,21 @@ class Registry:
         name: str,
         *,
         uri_schemes: tuple[str, ...],
-        storage_types: tuple[str | None, ...],
+        allowed_storage_schemes: tuple[str | None, ...],
         parse: BackendParser,
         create: StoreFactory,
     ) -> None:
-        """Register one backend's supported URI/storage combinations and factory.
+        """Register one backend's supported URI/storage-scheme combinations and factory.
+
+        Each entry in ``allowed_storage_schemes`` is a lowercased ``KnownStorageType``
+        name (e.g. ``"aws_s3"``, ``"unspecified"``), a custom storage type string, or
+        ``None`` when no STAC ``StorageScheme`` is attached to the location.
 
         Parsers validate metadata and return a spec with ``backend=name`` plus a
         decoded key or prefix. Raise ValueError with a credential-free explanation
         for unsupported metadata. Neither parsing nor construction may fetch data.
         """
-        keys = [(uri, storage) for uri in uri_schemes for storage in storage_types]
+        keys = [(uri, storage) for uri in uri_schemes for storage in allowed_storage_schemes]
         if (name in self._factories and self._factories[name] != create) or any(key in self._backends for key in keys):
             raise ValueError("backend registration overlaps an existing registration")
         self._factories[name] = create
@@ -122,7 +126,7 @@ class Registry:
         """Select exactly one supported combination, without creating a store."""
         supported = []
         rejected = []
-        uri = urlsplit(location.href).scheme.lower() or "file"
+        uri = uri_scheme(location.href)
         for storage in location.storage_schemes.values() or [None]:
             parser = self._backends.get((uri, _storage_type(storage)))
             if parser is None:
@@ -175,6 +179,17 @@ class Registry:
         if len(supported) > 1:
             raise ValueError("multiple supported signed URL flows are applicable")
         return supported[0]
+
+
+_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+")
+
+
+def uri_scheme(href: str) -> str:
+    """Return the lowercase URI scheme of ``href``, or ``"file"`` for plain filesystem paths."""
+    scheme, sep, _ = href.partition(":")
+    if sep and _SCHEME_RE.fullmatch(scheme):
+        return scheme.lower()
+    return "file"
 
 
 def _storage_type(storage: "StorageScheme | None") -> str | None:

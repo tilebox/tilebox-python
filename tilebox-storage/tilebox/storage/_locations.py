@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -192,6 +194,9 @@ class SyncLocations:
     ) -> None:
         connection = Connection(*_auth(url, token), transport=transport, interceptors=interceptors)
         self._service = connection.client(StorageLocationServiceClientSync)
+        self._location_stores: dict[tuple[str | UUID, bool | None], ObjectStore] = {}
+        self._location_stores_lock = threading.Lock()
+        self._location_open_locks: dict[tuple[str | UUID, bool | None], threading.Lock] = {}
 
     def locations(self) -> list[StorageLocation]:
         """List the saved storage locations visible to the caller."""
@@ -222,19 +227,31 @@ class SyncLocations:
     def open_obstore(self, slug: str | UUID, *, write: bool | None = None) -> ObjectStore:
         """Open a saved storage location as an obstore store.
 
+        Stores are cached on this client per ``(slug, write)`` and renew delegated credentials automatically.
+
         Args:
-            slug: The location's slug or UUID.
-            write: For delegated credentials, `None` (the default) lets the backend choose the
-                maximum permissions the location allows: read-write if enabled, otherwise read-only.
-                `True` requires read-write access and fails if writes are disabled. `False` requests
-                read-only access. This setting has no effect on other credentials or local paths.
+            slug: Saved storage location slug or UUID.
+            write: ``None`` uses the backend default, ``True`` requires read-write access, and ``False`` requests
+                read-only access. Only affects delegated credentials.
         """
         from tilebox.storage._location_stores import session_store  # noqa: PLC0415
 
-        create_session = self._service.create_storage_access_session
         request = _session_request(slug, write)
-        session = create_session(request)
-        return session_store(session, partial(create_session, _renewal_request(session, request)))
+        key = (slug, write)
+        if (cached := self._location_stores.get(key)) is not None:
+            return cached
+        with self._location_stores_lock:
+            if (cached := self._location_stores.get(key)) is not None:
+                return cached
+            key_lock = self._location_open_locks.setdefault(key, threading.Lock())
+        with key_lock:
+            if (cached := self._location_stores.get(key)) is not None:
+                return cached
+            create_session = self._service.create_storage_access_session
+            session = create_session(request)
+            store = session_store(session, partial(create_session, _renewal_request(session, request)))
+            self._location_stores[key] = store
+            return store
 
     def close(self) -> None:
         """Retained for compatibility. The process owns the HTTP pool."""
@@ -257,6 +274,8 @@ class AsyncLocations:
     ) -> None:
         connection = AsyncConnection(*_auth(url, token), transport=transport, interceptors=interceptors)
         self._service = connection.client(StorageLocationServiceClient)
+        self._location_stores: dict[tuple[str | UUID, bool | None], ObjectStore] = {}
+        self._location_open_locks: dict[tuple[str | UUID, bool | None], asyncio.Lock] = {}
 
     async def locations(self) -> list[StorageLocation]:
         """List the saved storage locations visible to the caller."""
@@ -287,19 +306,28 @@ class AsyncLocations:
     async def open_obstore(self, slug: str | UUID, *, write: bool | None = None) -> ObjectStore:
         """Open a saved storage location as an obstore store.
 
+        Stores are cached on this client per ``(slug, write)`` and renew delegated credentials automatically.
+
         Args:
-            slug: The location's slug or UUID.
-            write: For delegated credentials, `None` (the default) lets the backend choose the
-                maximum permissions the location allows: read-write if enabled, otherwise read-only.
-                `True` requires read-write access and fails if writes are disabled. `False` requests
-                read-only access. This setting has no effect on other credentials or local paths.
+            slug: Saved storage location slug or UUID.
+            write: ``None`` uses the backend default, ``True`` requires read-write access, and ``False`` requests
+                read-only access. Only affects delegated credentials.
         """
         from tilebox.storage._location_stores import session_store  # noqa: PLC0415
 
-        create_session = self._service.create_storage_access_session
         request = _session_request(slug, write)
-        session = await create_session(request)
-        return session_store(session, partial(create_session, _renewal_request(session, request)))
+        key = (slug, write)
+        if (cached := self._location_stores.get(key)) is not None:
+            return cached
+        key_lock = self._location_open_locks.setdefault(key, asyncio.Lock())
+        async with key_lock:
+            if (cached := self._location_stores.get(key)) is not None:
+                return cached
+            create_session = self._service.create_storage_access_session
+            session = await create_session(request)
+            store = session_store(session, partial(create_session, _renewal_request(session, request)))
+            self._location_stores[key] = store
+            return store
 
     async def close(self) -> None:
         """Retained for compatibility. The process owns the HTTP pool."""

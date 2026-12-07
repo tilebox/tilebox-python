@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 def register_authentication(registry: Registry, s3_credentials: Mapping[str, "S3CredentialProvider"]) -> None:
     from tilebox.storage._planetary_computer import bind_credentials  # noqa: PLC0415
 
-    for backend in ("file", "http", "s3", "gcs", "azure"):
+    for backend in ("file", "http", "s3", "gcs", "azure", "tbx"):
         registry.register_authentication(backend, None, _anonymous)
     registry.register_authentication("s3", "s3", _S3Authentication(s3_credentials))
     registry.register_signer("azure", "https://planetarycomputer.microsoft.com/api/sas/v1/sign", bind_credentials)

@@ -16,11 +16,12 @@ if TYPE_CHECKING:
         USGSLandsatStorageClient,
     )
     from tilebox.storage.events import StorageEventType
-    from tilebox.storage.sync import Client
+    from tilebox.storage.sync import AssetClient, Client
 
 __all__ = [
     "ASFStorageClient",
     "AssetAccessPolicy",
+    "AssetClient",
     "Client",
     "CopernicusStorageClient",
     "LocalFileSystemStorageClient",
@@ -39,7 +40,7 @@ def __getattr__(name: str) -> Any:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None
 
     match name:
-        case "Client":
+        case "AssetClient" | "Client":
             module = "tilebox.storage.sync"
         case "AssetAccessPolicy" | "ResolvedAsset":
             module = "tilebox.storage._objects"

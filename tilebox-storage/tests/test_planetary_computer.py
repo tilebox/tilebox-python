@@ -2,7 +2,6 @@ import asyncio
 import json
 import time
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -68,28 +67,31 @@ def _asset(container: str = "modis-061-cogs", path: str = "scene/red%20band.tif"
     )
 
 
-def test_resolution_is_offline_and_shares_stores_by_container() -> None:
+@pytest.mark.asyncio
+async def test_resolution_is_offline_and_shares_stores_by_container() -> None:
     client = Client()
     asset = _asset()
     with patch.object(
         pyqwest.Client, "__init__", side_effect=AssertionError("resolution must not create an HTTP client")
     ):
-        with ThreadPoolExecutor(max_workers=8) as executor:
-            resolved = list(executor.map(client.resolve, [asset, _asset(path="scene/blue.tif")] * 8))
+        resolved = await asyncio.gather(
+            *(client.assets.resolve(item) for item in [asset, _asset(path="scene/blue.tif")] * 8)
+        )
         assert len({id(item.store) for item in resolved}) == 1
         assert isinstance(resolved[0].store, AzureStore)
         assert resolved[0].href == asset.primary.href
         assert resolved[0].path == "scene/red band.tif"
-        assert client.resolve(_asset(container="modis-061")).store is not resolved[0].store
+        assert (await client.assets.resolve(_asset(container="modis-061"))).store is not resolved[0].store
         other_auth = _asset()
         other_auth.primary.authentication_schemes["arbitrary-auth-name"].description = "different configuration"
-        assert client.resolve(other_auth).store is resolved[0].store
+        assert (await client.assets.resolve(other_auth)).store is resolved[0].store
         public = Asset(key="preview", primary=AssetLocation(asset.primary.href))
-        assert isinstance(client.resolve(public).store, HTTPStore)
+        assert isinstance((await client.assets.resolve(public)).store, HTTPStore)
         anonymous_azure = replace(asset, primary=replace(asset.primary, authentication_schemes={}))
-        assert client.resolve(anonymous_azure).store is not resolved[0].store
+        assert (await client.assets.resolve(anonymous_azure)).store is not resolved[0].store
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -99,17 +101,18 @@ def test_resolution_is_offline_and_shares_stores_by_container() -> None:
         ("parameters", {}),
     ],
 )
-def test_rejects_unsupported_signing_flows(field: str, value: Any) -> None:
+async def test_rejects_unsupported_signing_flows(field: str, value: Any) -> None:
     asset = _asset()
     flow = asset.primary.authentication_schemes["arbitrary-auth-name"].flows[0].signed_url
     assert flow is not None
     setattr(flow, field, value)
     with pytest.raises(ValueError, match="unsupported") as error:
-        Client().resolve(asset)
+        await Client().assets.resolve(asset)
     assert "secret" not in str(error.value)
 
 
-def test_selects_registered_flow_without_requiring_annotation_details() -> None:
+@pytest.mark.asyncio
+async def test_selects_registered_flow_without_requiring_annotation_details() -> None:
     asset = _asset()
     authentication = asset.primary.authentication_schemes["arbitrary-auth-name"]
     flow = authentication.flows[0]
@@ -127,15 +130,16 @@ def test_selects_registered_flow_without_requiring_annotation_details() -> None:
     assert incompatible.signed_url is not None
     incompatible.signed_url.method = "POST"
     authentication.flows.insert(0, incompatible)
-    resolved = Client().resolve(asset)
+    resolved = await Client().assets.resolve(asset)
     assert isinstance(resolved.store, AzureStore)
     assert resolved.path == "scene/red band.tif"
 
     authentication.flows.append(flow)
     with pytest.raises(ValueError, match="multiple supported signed URL flows"):
-        Client().resolve(asset)
+        await Client().assets.resolve(asset)
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "href",
     [
@@ -146,14 +150,14 @@ def test_selects_registered_flow_without_requiring_annotation_details() -> None:
         "https://modiseuwest.blob.core.windows.net/modis-061-cogs/data.tif?sig=secret",
     ],
 )
-def test_rejects_href_mismatches_without_leaking_queries(href: str) -> None:
+async def test_rejects_href_mismatches_without_leaking_queries(href: str) -> None:
     original = _asset().primary
     asset = Asset(
         key="red",
         primary=AssetLocation(href, original.storage_schemes, original.authentication_schemes),
     )
     with pytest.raises(ValueError, match="unable to resolve") as error:
-        Client().resolve(asset)
+        await Client().assets.resolve(asset)
     assert "secret" not in str(error.value)
 
 
@@ -223,9 +227,9 @@ def test_blocking_asset_reads_refresh_credentials(pc_server: dict[str, Any]) -> 
     client = SyncClient()
     pc_server["ttl"] = 60
     asset = _asset(path="scene/red.tif")
-    assert client.read_bytes(asset) == b"/modis-061-cogs/scene/red.tif"
+    assert client.assets.read_bytes(asset) == b"/modis-061-cogs/scene/red.tif"
     time.sleep(0.15)  # obstore reuses credentials for at least 100 ms.
-    assert client.read_bytes(asset) == b"/modis-061-cogs/scene/red.tif"
+    assert client.assets.read_bytes(asset) == b"/modis-061-cogs/scene/red.tif"
     assert [query["sig"] for query in pc_server["blob_queries"]] == [["token1"], ["token2"]]
 
 
@@ -234,19 +238,21 @@ async def test_reads_share_credentials_and_refresh_on_demand(pc_server: dict[str
     client = Client()
     asset = _asset(path="scene/red.tif")
     pc_server["ttl"] = 60  # Inside obstore's five-minute refresh window.
-    assert await client.read_bytes(asset) == b"/modis-061-cogs/scene/red.tif"
+    assert await client.assets.read_bytes(asset) == b"/modis-061-cogs/scene/red.tif"
     assert pc_server["tokens"] == 1
     await asyncio.sleep(0.15)  # Beyond obstore's 100 ms minimum token reuse interval.
     pc_server["ttl"] = 3600
-    reads = await asyncio.gather(*(client.read_bytes(_asset(path=f"scene/band{i}.tif")) for i in range(8)))
+    reads = await asyncio.gather(*(client.assets.read_bytes(_asset(path=f"scene/band{i}.tif")) for i in range(8)))
     assert reads == [f"/modis-061-cogs/scene/band{i}.tif".encode() for i in range(8)]
     assert pc_server["tokens"] == 2
     assert all(query["sig"] == ["token2"] for query in pc_server["blob_queries"][1:])
     await asyncio.sleep(0.15)
-    destination = await client.download(asset, tmp_path / "red.tif")
+    destination = await client.assets.download(asset, tmp_path / "red.tif")
     assert destination.read_bytes() == b"/modis-061-cogs/scene/red.tif"
     assert pc_server["tokens"] == 2
-    assert await client.read_bytes(_asset(container="modis-061", path="original.hdf")) == b"/modis-061/original.hdf"
+    assert (
+        await client.assets.read_bytes(_asset(container="modis-061", path="original.hdf")) == b"/modis-061/original.hdf"
+    )
     assert pc_server["tokens"] == 3
     assert pc_server["authorization"] == [None, None, None]
 
@@ -255,7 +261,7 @@ async def test_reads_share_credentials_and_refresh_on_demand(pc_server: dict[str
 async def test_azure_uri_aliases_share_signing_for_objects_and_prefixes(pc_server: dict[str, Any]) -> None:
     client = Client()
     asset = _asset(path="scene/data.zarr")
-    original = client.resolve(asset)
+    original = await client.assets.resolve(asset)
     for href in (
         "az://modiseuwest/modis-061-cogs/scene/data.zarr",
         "azure://modiseuwest/modis-061-cogs/scene/data.zarr",
@@ -264,7 +270,7 @@ async def test_azure_uri_aliases_share_signing_for_objects_and_prefixes(pc_serve
         "abfs://modis-061-cogs/scene/data.zarr",
         "abfss://modis-061-cogs/scene/data.zarr",
     ):
-        resolved = client.resolve(replace(asset, primary=replace(asset.primary, href=href)))
+        resolved = await client.assets.resolve(replace(asset, primary=replace(asset.primary, href=href)))
         assert resolved.store is original.store
         assert resolved.path == "scene/data.zarr"
         assert resolved.href == href
@@ -278,7 +284,7 @@ async def test_azure_uri_aliases_share_signing_for_objects_and_prefixes(pc_serve
 @pytest.mark.asyncio
 async def test_follows_token_redirects(pc_server: dict[str, Any]) -> None:
     pc_server["responses"] = [(302, {})]
-    assert await Client().read_bytes(_asset(path="data.json")) == b"/modis-061-cogs/data.json"
+    assert await Client().assets.read_bytes(_asset(path="data.json")) == b"/modis-061-cogs/data.json"
     assert pc_server["tokens"] == 2
     assert pc_server["blob_queries"][0]["sig"] == ["token2"]
 
@@ -287,7 +293,7 @@ async def test_follows_token_redirects(pc_server: dict[str, Any]) -> None:
 @pytest.mark.parametrize("status", [429, 503])
 async def test_retries_transient_token_failures(pc_server: dict[str, Any], status: int) -> None:
     pc_server["responses"] = [(status, {"error": "secret"})] * 2
-    assert await Client().read_bytes(_asset(path="data.json")) == b"/modis-061-cogs/data.json"
+    assert await Client().assets.read_bytes(_asset(path="data.json")) == b"/modis-061-cogs/data.json"
     assert pc_server["tokens"] == 3
 
 
@@ -295,7 +301,7 @@ async def test_retries_transient_token_failures(pc_server: dict[str, Any], statu
 async def test_token_retries_are_bounded(pc_server: dict[str, Any]) -> None:
     pc_server["responses"] = [(503, {"error": "secret"})] * 3
     with pytest.raises(obstore.exceptions.UnauthenticatedError, match="token request failed") as error:
-        await Client().read_bytes(_asset())
+        await Client().assets.read_bytes(_asset())
     assert "secret" not in str(error.value)
     assert pc_server["tokens"] == 3
     assert pc_server["blob_queries"] == []
@@ -320,9 +326,9 @@ async def test_invalid_credentials_fail_safely_and_are_not_cached(
     pc_server["responses"] = [(status, payload)]
     client = Client()
     with pytest.raises(obstore.exceptions.UnauthenticatedError, match="Planetary Computer") as error:
-        await client.read_bytes(_asset(path="data.json"))
+        await client.assets.read_bytes(_asset(path="data.json"))
     assert "secret" not in str(error.value)
     assert pc_server["tokens"] == 1
     assert pc_server["blob_queries"] == []
-    assert await client.read_bytes(_asset(path="data.json")) == b"/modis-061-cogs/data.json"
+    assert await client.assets.read_bytes(_asset(path="data.json")) == b"/modis-061-cogs/data.json"
     assert pc_server["tokens"] == 2

@@ -66,9 +66,11 @@ For AWS S3 locations with Requester Pays enabled, obstore signs requests with
 `x-amz-request-payer: requester`. AWS can charge the account whose credentials sign the request.
 Anonymous access cannot be used with Requester Pays.
 
-`read_bytes`, `iter_bytes`, and `download` accept either a dataset `Asset` or a location and
-object key. The async client also supports `open_geotiff` with either form. Use async obstore
-operations with stores opened by the async client so it can await credential renewal:
+`read_bytes`, `iter_bytes`, `download`, `write_bytes`, and `upload` on `Client` operate on a
+saved location and object key (and `open_geotiff` on the async client). Use `client.assets` to
+resolve, read, stream, download, or open GeoTIFFs for dataset `Asset`s — including `tbx://<slug>/<path>`
+assets backed by a saved Tilebox storage location. Use async obstore operations with stores opened by
+the async client so it can await credential renewal:
 
 ```python
 import obstore
@@ -144,10 +146,10 @@ from tilebox.storage.aio import Client
 assets = AssetCollection.from_datapoint(datapoint)
 storage = Client()
 
-resolved = storage.resolve(assets["red"])  # Local metadata validation only; no network requests.
-geotiff = await storage.open_geotiff(assets["red"])
-metadata = await storage.read_bytes(assets["mtl.json"], max_bytes=1_000_000)
-await storage.download(assets["red"], "data/red.tif")
+resolved = await storage.assets.resolve(assets["red"])
+geotiff = await storage.assets.open_geotiff(assets["red"])
+metadata = await storage.assets.read_bytes(assets["mtl.json"], max_bytes=1_000_000)
+await storage.assets.download(assets["red"], "data/red.tif")
 ```
 
 The asset must declare the Planetary Computer `signedUrl` flow for
@@ -163,11 +165,11 @@ refreshes them on demand near expiry. `resolved.href` stays unsigned; callers do
 tokens or close a transport. Token requests use `pyqwest` and bounded async Tenacity retries.
 
 Use async obstore operations if accessing `resolved.store` directly. Download NetCDF and HDF assets
-with `download()` before opening them locally; `open_geotiff()` only supports GeoTIFF assets.
+with `download()` before opening them locally; `client.assets.open_geotiff()` only supports GeoTIFF assets.
 
 ## Asset locations and credentials
 
-The asset client supports local paths and `file`, `s3`, `gs`/`gcs`, `az`/`azure`, `abfs`/`abfss`,
+The asset client supports local paths and `tbx`, `file`, `s3`, `gs`/`gcs`, `az`/`azure`, `abfs`/`abfss`,
 and HTTP(S) locations. Azure forms are:
 
 - `az://account/container/key` (also `azure`)

@@ -29,6 +29,7 @@ from tilebox.storage.granule import (
 __all__ = [
     "ASFStorageClient",
     "AssetAccessPolicy",
+    "AssetClient",
     "CachingStorageClient",
     "Client",
     "CopernicusStorageClient",
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
     from tilebox.storage._locations import StorageLocation
     from tilebox.storage.client import (
         AssetAccessPolicy,
+        AssetClient,
         Client,
         ResolvedAsset,
         download,
@@ -68,7 +70,14 @@ if TYPE_CHECKING:
 def __getattr__(name: str) -> Any:
     match name:
         case (
-            "AssetAccessPolicy" | "Client" | "ResolvedAsset" | "download" | "iter_bytes" | "open_geotiff" | "read_bytes"
+            "AssetAccessPolicy"
+            | "AssetClient"
+            | "Client"
+            | "ResolvedAsset"
+            | "download"
+            | "iter_bytes"
+            | "open_geotiff"
+            | "read_bytes"
         ):
             from tilebox.storage import client  # noqa: PLC0415
 

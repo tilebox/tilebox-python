@@ -700,3 +700,137 @@ def test_iter_datapoints_and_multi_datapoint_error() -> None:
         ],
     )
     assert [list(AssetCollection.from_datapoint(row)) for row in iter_datapoints(data)] == [["0"], ["1"], ["2"]]
+
+
+def test_asset_collection_from_fields_roundtrip() -> None:
+    storage_scheme = StorageScheme(
+        known_type=KnownStorageType.AWS_S3,
+        region="eu-central-1",
+        requester_pays=True,
+    )
+    auth_scheme = AuthenticationSchemeProto(name="s3-creds")
+    collection = AssetCollection.from_assets(
+        [
+            Asset(
+                key="red",
+                primary=AssetLocation(
+                    href="s3://bucket/scene/B04.tif",
+                    storage_schemes={"aws": storage_scheme},
+                    authentication_schemes={"creds": auth_scheme},
+                ),
+                alternates={
+                    "https": AssetLocation(
+                        href="https://example.com/scene/B04.tif",
+                        alternate_name="Public HTTPS",
+                    )
+                },
+                media_type=MediaType.CLOUD_OPTIMIZED_GEOTIFF,
+                roles=frozenset({KnownAssetRole.DATA}),
+                bands=(Band(name="B04", data_type=DataType.UINT16),),
+            )
+        ]
+    )
+
+    compiled = collection.to_fields()
+    assert AssetCollection.from_fields(**compiled) == collection
+
+    empty = AssetCollection.from_assets([])
+    assert AssetCollection.from_fields(**empty.to_fields()) == empty
+
+    with pytest.raises(TypeError, match="Assets message"):
+        AssetCollection.from_fields("not-assets")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="Storage message"):
+        AssetCollection.from_fields(compiled["assets"], storage="not-storage")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="Authentication message"):
+        AssetCollection.from_fields(compiled["assets"], authentication="not-auth")  # ty: ignore[invalid-argument-type]
+
+
+def test_asset_location_from_storage_and_tbx_validation() -> None:
+    class _Location:
+        slug = "My-Drone-Bucket-01"
+
+    loc = AssetLocation.from_storage("my-bucket", "flights/2026-05-01/scene #1?.tif", alternate_name="Tilebox")
+    assert loc == AssetLocation(
+        href="tbx://my-bucket/flights/2026-05-01/scene%20%231%3F.tif",
+        alternate_name="Tilebox",
+    )
+
+    from_obj = AssetLocation.from_storage(_Location(), "flights/2026-05-01/ortho.tif")
+    assert from_obj.href == "tbx://My-Drone-Bucket-01/flights/2026-05-01/ortho.tif"
+
+    collection = AssetCollection.from_assets(
+        [
+            Asset(
+                key="ortho",
+                primary=from_obj,
+                alternates={"https": AssetLocation("https://cdn.example.com/ortho.tif")},
+                media_type=MediaType.CLOUD_OPTIMIZED_GEOTIFF,
+            ),
+            Asset(
+                key="thumb",
+                primary=AssetLocation.from_storage(_Location(), "flights/2026-05-01/thumb.png"),
+                media_type=MediaType.PNG,
+            ),
+        ]
+    )
+    fields = collection.to_fields()
+    assert set(fields) == {"assets"}
+    assert fields["assets"].access_profiles[0].base_href == "tbx://My-Drone-Bucket-01/flights/2026-05-01/"
+    assert AssetCollection.from_fields(**fields) == collection
+
+    with pytest.raises(TypeError, match="slug"):
+        AssetLocation.from_storage(123, "a.tif")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="path"):
+        AssetLocation.from_storage("my-bucket", 123)  # ty: ignore[invalid-argument-type]
+    for bad_slug in ("", "bad_slug", "bad.slug", "a" * 101):
+        with pytest.raises(ValueError, match="slug"):
+            AssetLocation.from_storage(bad_slug, "a.tif")
+    for bad_path in ("", "/abs.tif", "../escape.tif", "a/./b.tif", "s3://bucket/a.tif", "a\x00b.tif"):
+        with pytest.raises(ValueError, match="bucket-relative"):
+            AssetLocation.from_storage("my-bucket", bad_path)
+
+    for bad_href in (
+        "tbx:my-bucket/a.tif",
+        "tbx://my-bucket",
+        "tbx://my-bucket/",
+        "tbx://my-bucket//a.tif",
+        "tbx://user@my-bucket/a.tif",
+        "tbx://my-bucket:8080/a.tif",
+        "tbx://my-bucket/a.tif?",
+        "tbx://my-bucket/a.tif#",
+        "tbx://my-bucket/a.tif?x=1",
+        "tbx://my-bucket/a.tif#frag",
+        "tbx://my-bucket/a\nb.tif",
+        "tbx://bad_slug/a.tif",
+        "tbx://my-bucket/../a.tif",
+        "tbx://my-bucket/%2e%2e/a.tif",
+        "tbx://my-bucket/%2Fa.tif",
+        "tbx://my-bucket/a%00b.tif",
+    ):
+        with pytest.raises(ValueError, match=r"tbx://|bucket-relative"):
+            AssetCollection.from_assets([Asset(key="bad", primary=AssetLocation(bad_href))])
+
+    with pytest.raises(ValueError, match="cannot specify STAC storage or authentication schemes"):
+        AssetCollection.from_assets(
+            [
+                Asset(
+                    key="bad",
+                    primary=AssetLocation(
+                        "tbx://my-bucket/a.tif",
+                        storage_schemes={"aws": StorageScheme(known_type=KnownStorageType.AWS_S3)},
+                    ),
+                )
+            ]
+        )
+    with pytest.raises(ValueError, match="cannot specify STAC storage or authentication schemes"):
+        AssetCollection.from_assets(
+            [
+                Asset(
+                    key="bad",
+                    primary=AssetLocation(
+                        "tbx://my-bucket/a.tif",
+                        authentication_schemes={"s3": AuthenticationSchemeProto(name="s3")},
+                    ),
+                )
+            ]
+        )

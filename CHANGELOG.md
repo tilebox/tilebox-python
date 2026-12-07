@@ -12,9 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Workflow tasks can use `context.datasets`, `context.storage`, and `context.jobs` with the runner's API credentials.
   For async I/O, use `context.aio.datasets` and `context.aio.storage`.
 - `tilebox-datasets`: Omit `temporal_extent` to query all time, or pass `(None, end)` or `(start, None)` for a one-sided range.
+  Resolve compiled ingestion messages back into an `AssetCollection` with `AssetCollection.from_fields()`, build
+  `tbx://<slug>/<path>` asset locations backed by saved Tilebox storage locations with `AssetLocation.from_storage()`,
+  and pass `AssetCollection` or `Sequence[Asset]` directly to the `assets` field during `collection.ingest()`.
 - `tilebox-storage`: Open a saved location by slug as a native obstore store with `Client.open_obstore()`
-  in the blocking or async client. Both clients can read, stream, or download a dataset asset or a
-  saved location's object. Opening a store requires one session request; obstore renews temporary
+  in the blocking or async client. Both clients provide `(location, path)` helpers (`read_bytes()`, `iter_bytes()`,
+  `download()`, `write_bytes()`, `upload()`, plus async `open_geotiff()`) directly on `Client`, and dataset asset
+  helpers (`resolve()`, `read_bytes()`, `iter_bytes()`, `download()`, plus async `open_geotiff()`) on `client.assets`
+  — including `tbx://<slug>/<path>` assets resolved through cached read-only storage location sessions (with fallback
+  to supported alternates). Stores are cached on the client per `(slug, write)` so opening a store requires one session
+  request, and obstore renews temporary
   credentials on demand using the location UUID. By default, delegated credentials can write and delete
   objects if the location allows writes. Pass `write=False` for read-only credentials or `write=True`
   to require delegated writes. Signed AWS S3
@@ -23,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `tilebox-storage`: Moved dataset asset methods (`resolve()`, `read_bytes()`, `iter_bytes()`, `download()`, and async
+  `open_geotiff()`) from `tilebox.storage.aio.Client` onto `client.assets` (and symmetrically on sync
+  `tilebox.storage.Client.assets`), made `tilebox.storage.aio.Client.assets.resolve()` asynchronous to support
+  `tbx://<slug>/<path>` storage-location sessions, and changed `download()`'s default from `overwrite=False` to
+  `overwrite=True` (replacing existing local files atomically unless `overwrite=False` is passed).
 - Tilebox RPC clients reuse HTTP connections across clients in the same process. Datasets and storage clients
   no longer need closing. Closing a workflows client still flushes its tracing exporter.
 - `tilebox-workflows`: Replace `client.storage_locations().all()` with `storage.locations()` and
