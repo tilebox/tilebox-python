@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from tilebox.storage._registry import Registry, StoreSpec
+from tilebox.storage.assets.registry import Registry, StoreSpec
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 
 def register_authentication(registry: Registry, s3_credentials: Mapping[str, "S3CredentialProvider"]) -> None:
-    from tilebox.storage._planetary_computer import bind_credentials  # noqa: PLC0415
+    from tilebox.storage.assets.planetary_computer import bind_credentials  # noqa: PLC0415
 
     for backend in ("file", "http", "s3", "gcs", "azure", "tbx"):
         registry.register_authentication(backend, None, _anonymous)

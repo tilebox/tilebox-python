@@ -1,8 +1,9 @@
-from __future__ import annotations
-
+from collections.abc import Mapping
+from copy import copy
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from tilebox.workflows.cache import JobCache
+from tilebox.workflows.cache import Cache, CacheLike, JobCache, _normalize_caches
 from tilebox.workflows.data import RunnerContext, UnboundTaskIdentifier
 from tilebox.workflows.task import Task, TaskMeta
 
@@ -23,18 +24,30 @@ class Runner:
         self,
         *,
         tasks: list[type[Task]] | None = None,
-        cache: JobCache | None = None,
+        cache: CacheLike | JobCache | None = None,
+        caches: Mapping[str, CacheLike] | None = None,
         context: type[RunnerContext] | None = None,
     ) -> None:
-        self.cache = cache
+        self._caches, self._legacy_cache = _normalize_caches(cache=cache, caches=caches)
         self.context = context
         self._tasks_by_identifier: dict[UnboundTaskIdentifier, type[Task]] = {}
 
         for task in tasks or []:
             self.register(task)
 
-    def register(self, task: type[Task]) -> None:
-        """Register a task that can be executed by this runner."""
+    @property
+    def cache(self) -> Cache | JobCache | None:
+        """Default cache configuration registered on this runner, if any."""
+        return self._legacy_cache if self._legacy_cache is not None else self._caches.get("default")
+
+    @property
+    def caches(self) -> Mapping[str, Cache]:
+        """Normalized named cache configurations registered on this runner."""
+        return MappingProxyType(self._caches)
+
+    @staticmethod
+    def validate_task(task: type[Task]) -> TaskMeta:
+        """Validate that ``task`` is an executable :class:`Task` subclass and return its metadata."""
         meta = TaskMeta.for_task(task)  # ensures that this is a valid task
         if not meta.executable:
             task_repr = task.__name__
@@ -44,12 +57,22 @@ class Runner:
                 f"Task {task_repr} is not executable. It must have an execute method in order to "
                 f"register it with a task runner."
             )
+        return meta
+
+    def register(self, task: type[Task]) -> None:
+        """Register a task that can be executed by this runner."""
+        meta = self.validate_task(task)
         if meta.identifier in self._tasks_by_identifier:
             raise ValueError(
                 f"Duplicate task identifier: A task '{meta.identifier.name}' with version '{meta.identifier.version}' "
                 f"is already registered."
             )
         self._tasks_by_identifier[meta.identifier] = task
+
+    @property
+    def tasks(self) -> tuple[type[Task], ...]:
+        """Registered task classes on this runner."""
+        return tuple(self._tasks_by_identifier.values())
 
     @property
     def task_identifiers(self) -> list[UnboundTaskIdentifier]:
@@ -59,7 +82,7 @@ class Runner:
     def tasks_by_identifier(self) -> dict[UnboundTaskIdentifier, type[Task]]:
         return self._tasks_by_identifier
 
-    def connect_to(self, client: Client, cluster: ClusterSlugLike | None = None) -> TaskRunner:
+    def connect_to(self, client: "Client", cluster: "ClusterSlugLike | None" = None) -> "TaskRunner":
         """Create a task runner connected to a Tilebox workflows client.
 
         Args:
@@ -69,9 +92,7 @@ class Runner:
         Returns:
             A task runner connected to the client's API services.
         """
-        return client.runner(
-            cluster=cluster,
-            tasks=list(self._tasks_by_identifier.values()),
-            cache=self.cache,
-            context=self.context,
-        )
+        # Each connection may independently register additional tasks.
+        runner = copy(self)
+        runner._tasks_by_identifier = self._tasks_by_identifier.copy()  # noqa: SLF001
+        return client._build_runner(runner, cluster)  # noqa: SLF001

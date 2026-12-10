@@ -2,13 +2,10 @@ import json
 from collections.abc import Awaitable
 from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Annotated
-from uuid import uuid4
 
 import pytest
 
 from tests.proto.test_pb import SampleArgs
-from tilebox.workflows.cache import InMemoryCache
-from tilebox.workflows.data import Task as TaskData
 from tilebox.workflows.data import TaskIdentifier, UnboundTaskIdentifier
 from tilebox.workflows.runner.task_runner import ExecutionContext as RunnerExecutionContext
 from tilebox.workflows.task import (
@@ -524,8 +521,7 @@ class TaskB(Task):
 
 @pytest.fixture
 def context() -> RunnerExecutionContext:
-    parent = TaskData(uuid4(), TaskIdentifier("Parent", "v0.0"))
-    return RunnerExecutionContext(None, parent, job_cache=InMemoryCache())  # ty: ignore[invalid-argument-type]
+    return RunnerExecutionContext()
 
 
 def test_merge_future_tasks_to_submissions(context: RunnerExecutionContext) -> None:

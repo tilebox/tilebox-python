@@ -12,7 +12,6 @@ from protobuf.wkt.google.protobuf.empty_pb import Empty
 
 from _tilebox.uuid import uuid_message_to_uuid
 from tilebox.workflows._otel.opentelemetry.proto.logs.v1.logs_pb import LogRecord
-from tilebox.workflows.cache import NoCache
 from tilebox.workflows.client import Client
 from tilebox.workflows.data import Cluster, ComputedTask, FailedTask, Task
 from tilebox.workflows.observability._log_stream import _LogQueue
@@ -142,7 +141,7 @@ class WorkerServiceServicer(WorkerService):
 
         self._executor = TaskExecutor(
             runner,
-            runner.cache or NoCache(),
+            runner._legacy_cache,  # noqa: SLF001
             tracer,
             task_logger,
             runner_context,

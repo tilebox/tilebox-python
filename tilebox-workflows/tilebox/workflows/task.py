@@ -2,10 +2,10 @@ import inspect
 import typing
 from abc import ABC, ABCMeta, abstractmethod
 from collections import defaultdict
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import Field, dataclass, field, fields, is_dataclass
-from types import NoneType, UnionType
+from types import MappingProxyType, NoneType, UnionType
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, cast, dataclass_transform, get_args, get_origin
 from uuid import UUID
 
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from tilebox.datasets.aio import Client as AsyncDatasetsClient
     from tilebox.storage import Client as StorageClient
     from tilebox.storage.aio import Client as AsyncStorageClient
-    from tilebox.workflows.cache import JobCache
+    from tilebox.workflows.cache import AsyncCacheView, CacheView, JobCache
     from tilebox.workflows.jobs.client import JobClient
     from tilebox.workflows.observability._logging import StructuredLogger
     from tilebox.workflows.observability.tracing import WorkflowTracer
@@ -389,7 +389,7 @@ class ProgressUpdate:
 
 
 class CurrentJob(Protocol):
-    """Read-only job information available during task execution."""
+    """Deprecated. Read-only job information available via ``ExecutionContext.current_task.job``."""
 
     @property
     def id(self) -> UUID: ...
@@ -399,7 +399,7 @@ class CurrentJob(Protocol):
 
 
 class CurrentTask(Protocol):
-    """Task information available during execution, with an editable display label."""
+    """Deprecated. Use ``ExecutionContext.display`` and ``ExecutionContext.job_id`` instead."""
 
     display: str | None
 
@@ -410,12 +410,24 @@ class CurrentTask(Protocol):
     def job(self) -> CurrentJob: ...
 
 
+def _empty_async_caches() -> Mapping[str, "AsyncCacheView"]:
+    return MappingProxyType({})
+
+
 @dataclass(frozen=True, slots=True)
 class AsyncClients:
-    """The runner's asynchronous Tilebox clients."""
+    """The runner's asynchronous Tilebox clients and job-scoped caches."""
 
     datasets: "AsyncDatasetsClient"
     storage: "AsyncStorageClient"
+    caches: Mapping[str, "AsyncCacheView"] = field(default_factory=_empty_async_caches)
+
+    @property
+    def cache(self) -> "AsyncCacheView":
+        """The default job-scoped asynchronous cache."""
+        from tilebox.workflows.cache import _default_cache  # noqa: PLC0415
+
+        return _default_cache(self.caches)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -429,12 +441,45 @@ class _TaskClients:
 class ExecutionContext(ABC):
     """The execution context for a task."""
 
-    current_task: CurrentTask
-    job_cache: "JobCache"
     datasets: "DatasetsClient"
     storage: "StorageClient"
     jobs: "JobClient"
     aio: AsyncClients
+
+    @property
+    @abstractmethod
+    def display(self) -> str | None:
+        """Human-readable label for the executing task in job diagrams and logs."""
+
+    @display.setter
+    @abstractmethod
+    def display(self, value: str | None) -> None:
+        """Update the human-readable label for the executing task."""
+
+    @property
+    @abstractmethod
+    def job_id(self) -> UUID:
+        """The ID of the job this task belongs to."""
+
+    @property
+    @abstractmethod
+    def current_task(self) -> CurrentTask:
+        """Deprecated. Use ``display`` and ``job_id`` instead."""
+
+    @property
+    @abstractmethod
+    def cache(self) -> "CacheView":
+        """The default job-scoped cache."""
+
+    @property
+    @abstractmethod
+    def caches(self) -> Mapping[str, "CacheView"]:
+        """Named job-scoped caches configured on the runner."""
+
+    @property
+    @abstractmethod
+    def job_cache(self) -> "JobCache":
+        """Deprecated bytes-only job cache. Use ``cache`` or ``caches`` instead."""
 
     @abstractmethod
     def submit_subtask(

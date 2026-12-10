@@ -242,7 +242,7 @@ class AssetLocation:
         elif isinstance(getattr(location, "slug", None), str):
             slug = location.slug
         else:
-            raise TypeError("location must be a storage location slug or an object with a string slug attribute")
+            raise TypeError("location must be a storage location slug or a StorageLocation")
         if not _STORAGE_SLUG_RE.fullmatch(slug):
             raise ValueError("expected a storage location slug (1-100 letters, digits, or hyphens)")
         if not isinstance(path, str):
@@ -400,7 +400,7 @@ class AssetCollection(Mapping[str, Asset]):  # noqa: PLW1641 - mutable mappings 
         for asset in materialized:
             if not isinstance(asset, Asset):
                 raise TypeError(f"assets must contain Asset instances, got {type(asset).__name__}")
-            _validate_authored_asset(asset)
+            _validate_asset(asset)
             if asset.key in result:
                 raise ValueError(f"duplicate asset key: {asset.key!r}")
             normalized = _normalize_asset(asset)
@@ -552,15 +552,15 @@ def _validate_field_names(fields: AssetFieldNames | None) -> dict[str, str]:
     return overrides
 
 
-def _validate_authored_asset(asset: Asset) -> None:
-    """Validate semantic invariants required by compilation and resolution."""
+def _validate_asset(asset: Asset) -> None:
+    """Validate an asset's key, locations, media type, bands, and roles before saving or resolving it."""
     if not asset.key:
         raise ValueError("asset key cannot be empty")
-    _validate_authored_location(asset.primary, asset.key)
+    _validate_asset_location(asset.primary, asset.key)
     for alternate_key, location in asset.alternates.items():
         if not alternate_key:
             raise ValueError(f"asset {asset.key!r} has an alternate with an empty key")
-        _validate_authored_location(location, asset.key, alternate_key)
+        _validate_asset_location(location, asset.key, alternate_key)
     if asset.media_type == "":
         raise ValueError(f"asset {asset.key!r} media type cannot be empty")
     if any(not isinstance(band, Band) for band in asset.bands):
@@ -595,8 +595,8 @@ def _validate_tbx_href(href: str) -> None:
     _validate_storage_object_path(unquote(raw_path))
 
 
-def _validate_authored_location(location: object, asset_key: str, alternate_key: str | None = None) -> None:
-    """Validate the type and href of one authored location."""
+def _validate_asset_location(location: object, asset_key: str, alternate_key: str | None = None) -> None:
+    """Validate a user-supplied asset location and its href."""
     label = "primary" if alternate_key is None else f"alternate {alternate_key!r}"
     if not isinstance(location, AssetLocation):
         raise TypeError(f"asset {asset_key!r} {label} must be an AssetLocation")

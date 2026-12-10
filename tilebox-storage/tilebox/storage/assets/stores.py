@@ -1,4 +1,4 @@
-"""Built-in namespace parsers and obstore factories."""
+"""STAC asset URI parsers and obstore store factories."""
 
 import re
 from functools import partial
@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-from tilebox.storage._registry import Registry, StoreSpec
+from tilebox.storage.assets.registry import Registry, StoreSpec
 
 if TYPE_CHECKING:
     from obstore.store import ObjectStore
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from tilebox.datasets.stac.v1.storage_pb import StorageScheme
 
 
-def register_backends(registry: Registry) -> None:
+def register_stores(registry: Registry) -> None:
     # None = no StorageScheme attached; "unspecified" = an empty StorageScheme() with UNSPECIFIED type.
     no_scheme_or_unspecified = (None, "unspecified")
     registry.register_backend(
@@ -83,11 +83,10 @@ def _split_unsigned_storage_uri(href: str) -> tuple[str, str, str]:
 
 
 def _tbx(href: str, _storage: "StorageScheme | None") -> tuple[StoreSpec, str]:
-    from tilebox.storage._locations import _validated_slug  # noqa: PLC0415
-    from tilebox.storage._objects import object_path  # noqa: PLC0415
+    from tilebox.storage.objects import object_path, validate_slug  # noqa: PLC0415
 
     _, slug, raw_path = _split_unsigned_storage_uri(href)
-    return StoreSpec("tbx", _validated_slug(slug)), object_path(unquote(raw_path))
+    return StoreSpec("tbx", validate_slug(slug)), object_path(unquote(raw_path))
 
 
 def _unsupported_tbx_store(_spec: StoreSpec) -> "ObjectStore":

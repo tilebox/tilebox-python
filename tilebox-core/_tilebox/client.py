@@ -125,6 +125,7 @@ class _MetadataErrors:
                 attempt += 1
 
 
+# Keyed by PID so forked child processes do not inherit a parent's pyqwest HTTP transport or open sockets.
 @cache
 def _sync_http(_pid: int, transport: Transport) -> SyncClient:
     return SyncClient(SyncHTTPTransport(http_version=_http_version(transport), tls_include_system_certs=True))
@@ -136,7 +137,10 @@ def _async_http(_pid: int, transport: Transport) -> Client:
 
 
 class Connection:
-    """Bind generated clients to an endpoint and credentials, independently of the pool."""
+    """Shared endpoint, credentials, and interceptors for synchronous Connect RPC clients.
+
+    All connections in a process reuse the same pyqwest HTTP transport per transport type.
+    """
 
     def __init__(
         self,
@@ -166,7 +170,7 @@ class Connection:
         )
 
     def close(self) -> None:
-        """Stop constructing clients on this binding; the process owns the pool."""
+        """Mark this connection closed so it refuses new clients. The shared HTTP client stays open for the process."""
         self._closed = True
 
     def __enter__(self) -> Self:
@@ -177,7 +181,10 @@ class Connection:
 
 
 class AsyncConnection:
-    """Bind generated async clients to an endpoint and credentials."""
+    """Shared endpoint, credentials, and interceptors for asynchronous Connect RPC clients.
+
+    All connections in a process reuse the same pyqwest HTTP transport per transport type.
+    """
 
     def __init__(
         self,
@@ -207,7 +214,7 @@ class AsyncConnection:
         )
 
     async def close(self) -> None:
-        """Stop constructing clients on this binding; the process owns the pool."""
+        """Mark this connection closed so it refuses new clients. The shared HTTP client stays open for the process."""
         self._closed = True
 
     async def __aenter__(self) -> Self:

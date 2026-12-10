@@ -26,6 +26,8 @@ from tilebox.workflows.cache import (
     ObstoreCache,
 )
 
+pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
+
 
 @pytest.fixture
 def _aws_credentials(monkeypatch: pytest.MonkeyPatch) -> None:

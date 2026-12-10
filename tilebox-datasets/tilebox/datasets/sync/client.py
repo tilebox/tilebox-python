@@ -1,13 +1,11 @@
 """Synchronous datasets API backed by native Connect clients."""
 
-from __future__ import annotations
-
+import warnings
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Self
 from uuid import UUID
 
 from _tilebox.client import Connection, Transport
-from _tilebox.errors import NotFoundError
 from tilebox.datasets.client import _construct_root_group, _log_server_message, connection_options
 from tilebox.datasets.group import Group
 from tilebox.datasets.uuid import as_uuid, uuid_to_uuid_message
@@ -18,6 +16,7 @@ from tilebox.datasets.v1.datasets_pb import (
     ListDatasetsRequest,
     UpdateDatasetRequest,
 )
+from tilebox.errors import NotFoundError
 
 if TYPE_CHECKING:
     from tilebox.datasets.data.datasets import DatasetKind, FieldDict
@@ -45,18 +44,30 @@ class Client:
         self._datasets = self._connection.client(DatasetServiceClientSync)
 
     def close(self) -> None:
-        """Retained for compatibility. The process owns the HTTP pool."""
+        """Deprecated no-op. Clients share a process-wide HTTP transport and no longer need closing."""
+        warnings.warn(
+            "Client.close() is a deprecated no-op and will be removed in a future release.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
 
     def __enter__(self) -> Self:
+        """Deprecated no-op. Use ``Client()`` directly instead of a ``with`` block."""
+        warnings.warn(
+            "Using Client as a context manager is deprecated and has no effect; use Client() directly instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         return self
 
     def __exit__(self, *_: object) -> None:
-        self.close()
+        """Deprecated no-op."""
 
     def create_or_update_dataset(
-        self, kind: DatasetKind, code_name: str, fields: list[FieldDict] | None = None, *, name: str | None = None
-    ) -> DatasetClient:
+        self, kind: "DatasetKind", code_name: str, fields: "list[FieldDict] | None" = None, *, name: str | None = None
+    ) -> "DatasetClient":
         """Create a dataset, or update it if the slug already exists."""
+        # Imported inline to keep `import tilebox.datasets` lightweight (avoids loading numpy/pandas/xarray at import).
         from tilebox.datasets.data.datasets import Dataset, DatasetType  # noqa: PLC0415
         from tilebox.datasets.sync.dataset import DatasetClient  # noqa: PLC0415
 
@@ -86,6 +97,7 @@ class Client:
 
     def datasets(self) -> Group:
         """Fetch the hierarchy of accessible datasets."""
+        # Imported inline to keep `import tilebox.datasets` lightweight.
         from tilebox.datasets.data.datasets import ListDatasetsResponse  # noqa: PLC0415
         from tilebox.datasets.sync.dataset import DatasetClient  # noqa: PLC0415
 
@@ -95,8 +107,9 @@ class Client:
             [DatasetClient(self._connection, dataset) for dataset in response.datasets], response.groups
         )
 
-    def dataset(self, slug: str) -> DatasetClient:
+    def dataset(self, slug: str) -> "DatasetClient":
         """Fetch a dataset by slug."""
+        # Imported inline to keep `import tilebox.datasets` lightweight.
         from tilebox.datasets.data.datasets import Dataset  # noqa: PLC0415
         from tilebox.datasets.sync.dataset import DatasetClient  # noqa: PLC0415
 
@@ -104,7 +117,8 @@ class Client:
             self._connection, Dataset.from_message(self._datasets.get_dataset(GetDatasetRequest(slug=slug)))
         )
 
-    def _dataset_by_id(self, dataset_id: str | UUID) -> DatasetClient:
+    def _dataset_by_id(self, dataset_id: str | UUID) -> "DatasetClient":
+        # Imported inline to keep `import tilebox.datasets` lightweight.
         from tilebox.datasets.data.datasets import Dataset  # noqa: PLC0415
         from tilebox.datasets.sync.dataset import DatasetClient  # noqa: PLC0415
 

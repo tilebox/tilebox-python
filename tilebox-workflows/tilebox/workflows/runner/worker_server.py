@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 import json
 import os
@@ -32,10 +30,10 @@ class _DisconnectAwareApplication:
     def __init__(self, application: WorkerServiceASGIApplication) -> None:
         self._application = application
 
-    async def __call__(self, scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable) -> None:
+    async def __call__(self, scope: "Scope", receive: "ASGIReceiveCallable", send: "ASGISendCallable") -> None:
         request_task = asyncio.current_task()
 
-        async def receive_with_cancellation() -> ASGIReceiveEvent:
+        async def receive_with_cancellation() -> "ASGIReceiveEvent":
             event = await receive()
             # Connect checks disconnects only after the next yielded record. An
             # idle stream has no next record, so cancel it to run iterator cleanup.

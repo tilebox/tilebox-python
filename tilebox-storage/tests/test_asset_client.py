@@ -29,7 +29,6 @@ from tilebox.datasets.stac.v1.authentication_pb import (
     KnownAuthenticationType,
 )
 from tilebox.datasets.stac.v1.storage_pb import KnownStorageType, Storage, StorageScheme
-from tilebox.storage import aio
 from tilebox.storage.aio import AssetAccessPolicy, Client
 
 if TYPE_CHECKING:
@@ -141,9 +140,9 @@ def test_client_facades_import_without_rpc_configuration_or_geotiff(monkeypatch:
     code = (
         "import sys\n"
         "import tilebox.storage as storage\n"
-        "from tilebox.storage.aio import Client, download, iter_bytes, open_geotiff, read_bytes\n"
+        "from tilebox.storage.aio import AssetClient, Client\n"
         "assert storage.Client is not Client\n"
-        "assert Client and download and iter_bytes and open_geotiff and read_bytes\n"
+        "assert storage.AssetClient is not AssetClient\n"
         "clients = [cls(url='https://example.test') for cls in (storage.Client, Client)]\n"
         "assert not {'numpy', 'pandas', 'xarray', 'async_geotiff', 'obstore'} & sys.modules.keys()\n"
     )
@@ -430,10 +429,14 @@ async def test_open_geotiff_forwards_resolved_store_path_and_options(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_open_geotiff_rejects_incompatible_media_type() -> None:
-    asset = _asset(AssetLocation("file:///tmp/data.json"), media_type="application/json")
-    with pytest.raises(ValueError, match="not compatible"):
-        await Client().assets.open_geotiff(asset)
+async def test_open_geotiff_allows_generic_media_type(tmp_path: Path) -> None:
+    path = tmp_path / "data.tif"
+    path.touch()
+    asset = _asset(AssetLocation(path.as_uri()), media_type="application/octet-stream")
+    opened = object()
+    with patch("async_geotiff.GeoTIFF.open", new=AsyncMock(return_value=opened)) as open_mock:
+        assert await Client().assets.open_geotiff(asset) is opened
+    open_mock.assert_awaited_once()
 
 
 def test_native_sync_asset_helpers(tmp_path: Path) -> None:
@@ -588,9 +591,6 @@ async def test_async_location_helpers(location: str | UUID, tmp_path: Path) -> N
     source = tmp_path / "file"
     source.write_bytes(b"hello")
     target = tmp_path / "copy"
-    asset = _asset(AssetLocation(source.as_uri()))
-    assert assert_type(await aio.read_bytes(asset=asset), bytes) == b"hello"
-    assert assert_type(await aio.download(asset=asset, destination=target), Path) == target
     store = LocalStore(tmp_path)
     client = Client()
     with patch.object(client, "open_obstore", return_value=store) as lookup:
@@ -602,3 +602,76 @@ async def test_async_location_helpers(location: str | UUID, tmp_path: Path) -> N
             await client.open_geotiff(location, "file")
             opened.assert_awaited_once_with("file", store=store, prefetch=32768, multiplier=2.0)
         lookup.assert_awaited_with(location, write=False)
+
+
+def test_sync_deprecated_asset_shortcuts_warn_and_preserve_signature(tmp_path: Path) -> None:
+    import inspect  # noqa: PLC0415
+
+    source = tmp_path / "data.bin"
+    source.write_bytes(b"payload")
+    asset = _asset(AssetLocation(source.as_uri()))
+    destination = tmp_path / "copy.bin"
+    client: Any = storage.Client()
+
+    assert list(inspect.signature(storage.Client.read_bytes).parameters) == ["self", "location", "path", "max_bytes"]
+    assert list(inspect.signature(storage.Client.download).parameters) == [
+        "self",
+        "location",
+        "path",
+        "destination",
+        "overwrite",
+    ]
+
+    with pytest.warns(DeprecationWarning, match=r"client\.assets\.read_bytes"):
+        assert client.read_bytes(asset) == b"payload"
+    with pytest.warns(DeprecationWarning, match=r"client\.assets\.read_bytes"):
+        assert client.read_bytes(asset=asset, max_bytes=16) == b"payload"
+    with pytest.warns(DeprecationWarning, match=r"client\.assets\.iter_bytes"):
+        assert b"".join(client.iter_bytes(asset)) == b"payload"
+    with pytest.warns(DeprecationWarning, match=r"client\.assets\.download"):
+        assert client.download(asset, destination) == destination
+    assert destination.read_bytes() == b"payload"
+    with pytest.warns(DeprecationWarning, match=r"client\.assets\.download"):
+        assert client.download(asset=asset, destination=destination, overwrite=True) == destination
+
+    # Non-Asset bad inputs do not trigger the asset deprecation warning.
+    with pytest.raises(TypeError):
+        client.read_bytes(123)
+
+
+@pytest.mark.asyncio
+async def test_async_deprecated_asset_shortcuts_warn_and_preserve_signature(tmp_path: Path) -> None:
+    import inspect  # noqa: PLC0415
+
+    source = tmp_path / "data.tif"
+    source.write_bytes(b"tiff-bytes")
+    asset = _asset(AssetLocation(source.as_uri()), media_type="image/tiff; application=geotiff")
+    destination = tmp_path / "copy.tif"
+    client: Any = Client()
+
+    assert list(inspect.signature(Client.read_bytes).parameters) == ["self", "location", "path", "max_bytes"]
+    assert list(inspect.signature(Client.open_geotiff).parameters) == [
+        "self",
+        "location",
+        "path",
+        "prefetch",
+        "multiplier",
+    ]
+
+    with pytest.warns(DeprecationWarning, match=r"client\.assets\.read_bytes"):
+        assert await client.read_bytes(asset) == b"tiff-bytes"
+    with pytest.warns(DeprecationWarning, match=r"client\.assets\.read_bytes"):
+        assert await client.read_bytes(asset=asset, max_bytes=16) == b"tiff-bytes"
+    with pytest.warns(DeprecationWarning, match=r"client\.assets\.iter_bytes"):
+        assert b"".join([chunk async for chunk in client.iter_bytes(asset)]) == b"tiff-bytes"
+    with pytest.warns(DeprecationWarning, match=r"client\.assets\.download"):
+        assert await client.download(asset, destination) == destination
+    assert destination.read_bytes() == b"tiff-bytes"
+
+    opened = object()
+    with (
+        patch("async_geotiff.GeoTIFF.open", new=AsyncMock(return_value=opened)) as open_mock,
+        pytest.warns(DeprecationWarning, match=r"client\.assets\.open_geotiff"),
+    ):
+        assert await client.open_geotiff(asset, prefetch=1024) is opened
+    assert open_mock.call_args.kwargs["prefetch"] == 1024

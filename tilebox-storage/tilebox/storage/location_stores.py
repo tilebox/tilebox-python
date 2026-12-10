@@ -1,18 +1,24 @@
 """Build native obstore stores from storage access sessions."""
 
-from __future__ import annotations
-
 import re
 from collections.abc import Awaitable, Callable, Coroutine
 from datetime import datetime
 from ipaddress import ip_address
 from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 from obstore.store import AzureStore, GCSStore, LocalStore, S3Store
 
 from _tilebox.time import timestamp_to_datetime
-from _tilebox.workflows.v1.storage_access_pb import StorageAccessSession, StorageCredentialMode
+from _tilebox.uuid import must_uuid_to_uuid_message, uuid_message_to_uuid
+from tilebox.storage.objects import validate_slug
+from tilebox.storage.proto.workflows.v1.storage_access_pb import (
+    CreateStorageAccessSessionRequest,
+    StorageAccessPermission,
+    StorageAccessSession,
+    StorageCredentialMode,
+)
 
 if TYPE_CHECKING:
     from obstore.store import AzureSASToken, GCSCredential, ObjectStore, S3Credential, S3CredentialProvider
@@ -29,7 +35,7 @@ def _s3_store(  # noqa: PLR0913
     *,
     unsigned: bool = False,
     requester_pays: bool = False,
-    provider: S3CredentialProvider | None = None,
+    provider: "S3CredentialProvider | None" = None,
 ) -> S3Store:
     if unsigned and requester_pays:
         raise ValueError("AWS Requester Pays is incompatible with anonymous access")
@@ -129,7 +135,7 @@ def _provider(
     return credentials
 
 
-def _s3_credentials(session: StorageAccessSession, expiry: datetime | None) -> S3Credential:
+def _s3_credentials(session: StorageAccessSession, expiry: datetime | None) -> "S3Credential":
     conn = session.s3
     assert conn is not None
     return {
@@ -140,12 +146,12 @@ def _s3_credentials(session: StorageAccessSession, expiry: datetime | None) -> S
     }
 
 
-def _gcs_credentials(session: StorageAccessSession, expiry: datetime | None) -> GCSCredential:
+def _gcs_credentials(session: StorageAccessSession, expiry: datetime | None) -> "GCSCredential":
     assert session.gcs is not None
     return {"token": session.gcs.access_token, "expires_at": expiry}
 
 
-def _azure_credentials(session: StorageAccessSession, expiry: datetime | None) -> AzureSASToken:
+def _azure_credentials(session: StorageAccessSession, expiry: datetime | None) -> "AzureSASToken":
     assert session.azure is not None
     return {"sas_token": session.azure.sas_token, "expires_at": expiry}
 
@@ -166,7 +172,7 @@ def _mode(session: StorageAccessSession) -> StorageCredentialMode | None:
     return cloud.credential_mode
 
 
-def session_store(session: StorageAccessSession, renew: _Renew) -> ObjectStore:
+def session_store(session: StorageAccessSession, renew: _Renew) -> "ObjectStore":
     mode = _mode(session)
     unsigned = mode == StorageCredentialMode.ANONYMOUS
     managed = mode == StorageCredentialMode.TILEBOX_MANAGED
@@ -203,3 +209,27 @@ def session_store(session: StorageAccessSession, renew: _Renew) -> ObjectStore:
         skip_signature=unsigned,
         credential_provider=_provider(session, renew, _azure_credentials) if managed else None,
     )
+
+
+def session_request(slug: str | UUID, write: bool | None) -> CreateStorageAccessSessionRequest:
+    match write:
+        case None:
+            permission = StorageAccessPermission.UNSPECIFIED
+        case True:
+            permission = StorageAccessPermission.READ_WRITE
+        case False:
+            permission = StorageAccessPermission.READ
+        case _:
+            raise TypeError("write must be True, False, or None")
+    if isinstance(slug, UUID):
+        return CreateStorageAccessSessionRequest(id=must_uuid_to_uuid_message(slug), access=permission)
+    return CreateStorageAccessSessionRequest(slug=validate_slug(slug), access=permission)
+
+
+def renewal_request(
+    session: StorageAccessSession, request: CreateStorageAccessSessionRequest
+) -> CreateStorageAccessSessionRequest:
+    location_id = must_uuid_to_uuid_message(uuid_message_to_uuid(session.storage_location_id))
+    if request.id is not None and request.id != location_id:
+        raise ValueError("storage session returned a different location ID")
+    return CreateStorageAccessSessionRequest(id=location_id, access=request.access)

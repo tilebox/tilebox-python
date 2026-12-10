@@ -50,6 +50,9 @@ packages = ["tilebox"]
 [tool.hatch.build.targets.wheel]
 packages = ["tilebox"]
 
+[tool.coverage.run]
+omit = ["tilebox/storage/proto/*"]
+
 [tool.pytest.ini_options]
 minversion = "6.0"
 testpaths = ["tests"]

@@ -17,7 +17,6 @@ from protobuf.wkt.google.protobuf.descriptor_pb import (
 )
 from shapely import Polygon
 
-from _tilebox.errors import ArgumentError, AuthenticationError, InternalServerError, NotFoundError
 from _tilebox.replay import Record, Replay
 from tests.example_dataset.schema import DESCRIPTOR
 from tilebox.datasets import Client, DatasetClient
@@ -27,6 +26,7 @@ from tilebox.datasets.client import _TILEBOX_API_URL, _TILEBOX_DEV_API_URL
 from tilebox.datasets.data.datapoint import QueryResultPage
 from tilebox.datasets.data.datasets import AnnotatedType, Dataset, DatasetKind, FieldAnnotation
 from tilebox.datasets.query.time_interval import us_to_datetime
+from tilebox.errors import ArgumentError, AuthenticationError, InternalServerError, NotFoundError
 
 
 @pytest.mark.parametrize("client_type", [DatasetClient, AsyncDatasetClient])
@@ -345,3 +345,21 @@ def test_query_pagination() -> None:
 
 def _dt(timestamp_nano: int) -> datetime:
     return us_to_datetime(timestamp_nano // 1000)
+
+
+@pytest.mark.asyncio
+async def test_client_close_and_context_manager_warn_deprecated() -> None:
+    sync_client = Client(url="https://example.test", token=None)
+    with pytest.warns(DeprecationWarning, match=r"Client\.close"):
+        sync_client.close()
+    with pytest.warns(DeprecationWarning, match="context manager") as sync_warnings, sync_client as entered:
+        assert entered is sync_client
+    assert len(sync_warnings) == 1
+
+    async_client = AsyncClient(url="https://example.test", token=None)
+    with pytest.warns(DeprecationWarning, match=r"Client\.close"):
+        await async_client.close()
+    with pytest.warns(DeprecationWarning, match="context manager") as async_warnings:
+        async with async_client as entered:
+            assert entered is async_client
+    assert len(async_warnings) == 1

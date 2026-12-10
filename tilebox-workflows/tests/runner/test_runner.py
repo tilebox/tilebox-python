@@ -3,14 +3,17 @@ import os
 import re
 import subprocess
 import sys
+import warnings
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from typing import assert_type
 from unittest.mock import MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from obstore.store import MemoryStore
 
 from _tilebox.replay import Record, Replay
 from tilebox.datasets import Client as DatasetsClient
@@ -18,14 +21,26 @@ from tilebox.datasets.aio import Client as AsyncDatasetsClient
 from tilebox.storage import Client as StorageClient
 from tilebox.storage.aio import Client as AsyncStorageClient
 from tilebox.workflows import ExecutionContext, Runner, Task
-from tilebox.workflows.cache import InMemoryCache, JobCache
 from tilebox.workflows.client import Client
-from tilebox.workflows.data import JobState, ProgressIndicator, RunnerContext, TaskIdentifier, TaskState
+from tilebox.workflows.data import (
+    ComputedTask,
+    ExecutionStats,
+    FailedTask,
+    Job,
+    JobState,
+    ProgressIndicator,
+    RunnerContext,
+    TaskIdentifier,
+    TaskState,
+)
 from tilebox.workflows.data import Task as TaskData
 from tilebox.workflows.jobs.client import JobClient
 from tilebox.workflows.observability.tracing import NoopWorkflowTracer
 from tilebox.workflows.runner.executor import ExecutionContext as RunnerExecutionContext
+from tilebox.workflows.runner.executor import TaskExecutor
 from tilebox.workflows.runner.task_runner import TaskRunner
+from tilebox.workflows.task import AsyncClients, _TaskClients
+from tilebox.workflows.testing import TestRunner
 
 
 @pytest.fixture(autouse=True)
@@ -34,20 +49,125 @@ def offline_logging(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("tilebox.workflows.client.initialize_logging", MagicMock())
 
 
+def _test_job(job_id: UUID | None = None) -> Job:
+    return Job(
+        id=job_id or uuid4(),
+        name="test-job",
+        trace_parent="",
+        state=JobState.RUNNING,
+        submitted_at=datetime.now(UTC),
+        progress=[],
+        execution_stats=ExecutionStats(None, None, timedelta(), timedelta(), 0.0, 1, {}),
+    )
+
+
+def _test_executor(tasks: list[type[Task]]) -> TaskExecutor:
+    return TaskExecutor(
+        runner=Runner(tasks=tasks),
+        cache=None,
+        tracer=NoopWorkflowTracer(),
+        task_logger=MagicMock(),
+        runner_context=RunnerContext(),
+        fallback_cluster="test-cluster",
+        clients=_TaskClients(
+            datasets=MagicMock(),
+            storage=MagicMock(),
+            jobs=MagicMock(),
+            aio=AsyncClients(datasets=MagicMock(), storage=MagicMock()),
+        ),
+    )
+
+
 def test_public_execution_context_attributes() -> None:
+    seen_job_ids: list[UUID] = []
+
     class RenameTask(Task):
         def execute(self, context: ExecutionContext) -> None:
-            context.current_task.display = "Processing"
-            context.job_cache["result"] = b"processed"
+            assert context.display == "Queued"
+            context.display = "Processing"
+            assert_type(context.job_id, UUID)
+            seen_job_ids.append(context.job_id)
+            context.cache["result"] = b"processed"
 
-    task = TaskData(uuid4(), TaskIdentifier("RenameTask", "v0.0"), display="Queued")
-    cache = InMemoryCache()
-    context = RunnerExecutionContext(MagicMock(), task, cache)
+    job_id = uuid4()
+    context = TestRunner().context(display="Queued", job_id=job_id)
 
     RenameTask().execute(context)
 
-    assert task.display == "Processing"
-    assert cache["result"] == b"processed"
+    assert context.display == "Processing"
+    assert seen_job_ids == [job_id]
+    assert context.caches["default"] is context.cache
+    assert context.cache["result"] == b"processed"
+    with pytest.raises(AttributeError):
+        context.job_id = uuid4()  # ty: ignore[invalid-assignment]
+
+
+def test_execution_context_display_and_job_id_in_executor() -> None:
+    seen: list[tuple[UUID, str | None]] = []
+
+    class SucceedTask(Task):
+        def execute(self, context: ExecutionContext) -> None:
+            seen.append((context.job_id, context.display))
+            context.display = f"Done {context.job_id}"
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                context.submit_subtask(SucceedTask())
+            assert not any(issubclass(w.category, DeprecationWarning) for w in caught)
+
+    class FailAfterRenameTask(Task):
+        def execute(self, context: ExecutionContext) -> None:
+            context.display = "BeforeBoom"
+            raise RuntimeError("boom")
+
+    executor = _test_executor([SucceedTask, FailAfterRenameTask])
+    job = _test_job()
+    workflow_id = uuid4()
+
+    succeed_task = TaskData(
+        uuid4(),
+        TaskIdentifier("SucceedTask", "v0.0", workflow_id),
+        display="SucceedTask",
+        job=job,
+    )
+    computed = executor.execute_task(succeed_task)
+    assert isinstance(computed, ComputedTask)
+    assert computed.display == f"Done {job.id}"
+    assert succeed_task.display == "SucceedTask"
+    assert seen == [(job.id, "SucceedTask")]
+    assert computed.sub_tasks is not None
+    assert computed.sub_tasks.identifier_lookup[0].workflow_id == workflow_id
+
+    fail_task = TaskData(uuid4(), TaskIdentifier("FailAfterRenameTask", "v0.0"), display="Initial", job=job)
+    failed = executor.execute_task(fail_task)
+    assert isinstance(failed, FailedTask)
+    assert failed.display == "BeforeBoom\nRuntimeError('boom')"
+    assert fail_task.display == "Initial"
+
+
+def test_deprecated_current_task_proxy() -> None:
+    class LegacyTask(Task):
+        def execute(self, context: ExecutionContext) -> None:
+            with pytest.warns(DeprecationWarning, match="ExecutionContext.current_task is deprecated"):
+                job_id = context.current_task.job.id
+            with pytest.warns(DeprecationWarning, match="ExecutionContext.current_task is deprecated"):
+                context.current_task.display = f"Legacy {job_id}"
+            assert context.display == f"Legacy {job_id}"
+            with pytest.warns(DeprecationWarning, match="ExecutionContext.current_task is deprecated"):
+                assert context.current_task.display == f"Legacy {job_id}"
+
+    executor = _test_executor([LegacyTask])
+    job = _test_job()
+    task = TaskData(uuid4(), TaskIdentifier("LegacyTask", "v0.0"), display="LegacyTask", job=job)
+    computed = executor.execute_task(task)
+    assert isinstance(computed, ComputedTask)
+    assert computed.display == f"Legacy {job.id}"
+    assert task.display == "LegacyTask"
+
+
+def test_job_id_without_job_raises() -> None:
+    context = RunnerExecutionContext()
+    with pytest.raises(RuntimeError, match="No job is associated"):
+        _ = context.job_id
 
 
 @pytest.mark.parametrize("token", ["runner-key", None])
@@ -83,8 +203,7 @@ def test_task_clients_use_runner_connection(token: str | None, monkeypatch: pyte
             thread = Thread(target=server.serve_forever)
             thread.start()
             try:
-                task = TaskData(uuid4(), TaskIdentifier("ReadCatalog", "v0.0"))
-                asyncio.run(ReadCatalog().execute(RunnerExecutionContext(runner._executor, task, InMemoryCache())))
+                asyncio.run(ReadCatalog().execute(RunnerExecutionContext(clients=runner._executor.clients)))
             finally:
                 server.shutdown()
                 thread.join()
@@ -107,23 +226,19 @@ def test_task_authoring_imports_are_lazy(monkeypatch: pytest.MonkeyPatch, grpc_v
         "import tilebox.workflows as workflows\n"
         f"assert os.environ.get('GRPC_VERBOSITY') == {grpc_verbosity!r}\n"
         "assert 'grpc' not in sys.modules\n"
-        "heavy = {'pandas', 'xarray', 'boto3', 'google.cloud.storage', 'google.auth', 'azure.identity', 'obstore', 'ipywidgets', 'opentelemetry.sdk'}\n"
+        "heavy = {'pandas', 'xarray', 'boto3', 'google.cloud.storage', 'google.auth', 'azure.identity', 'obstore', 'cloudpickle', 'ipywidgets', 'opentelemetry.sdk'}\n"
         "assert not heavy & sys.modules.keys()\n"
         "assert set(workflows.__all__) <= set(dir(workflows))\n"
         "task = workflows.Task\n"
+        "cache = workflows.Cache('results', codec='cloudpickle')\n"
+        "runner = workflows.Runner(cache=cache)\n"
+        "assert runner.caches['default'] == cache\n"
         "assert not heavy & sys.modules.keys()\n"
         "assert workflows.Task is task\n"
         "assert 'Task' in vars(workflows)\n"
+        "assert 'Cache' in vars(workflows)\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)  # noqa: S603
-
-
-def int_to_bytes(n: int) -> bytes:
-    return n.to_bytes()
-
-
-def bytes_to_int(b: bytes) -> int:
-    return int.from_bytes(b)
 
 
 class FibonacciTask(Task):
@@ -131,14 +246,13 @@ class FibonacciTask(Task):
 
     async def execute(self, context: ExecutionContext) -> None:
         await asyncio.sleep(0)
-        cache: JobCache = context.job_cache
         key = f"fib_{self.n}"
-        if f"fib_{self.n}" in cache:
+        if await context.aio.cache.contains(key):
             # If the result is already in the cache, we can skip the calculation
             return
 
         if self.n <= 2:  # Base cases: fib(1) = fib(2) = 1
-            cache[key] = int_to_bytes(1)
+            await context.aio.cache.set(key, 1)
         else:
             # Calculate fib(n) = fib(n-1) + fib(n-2)
             fib_n_1 = context.submit_subtask(FibonacciTask(self.n - 1))
@@ -152,12 +266,11 @@ class SumResultTask(Task):
     n: int
 
     def execute(self, context: ExecutionContext) -> None:
-        cache: JobCache = context.job_cache
-        fib_n_1 = bytes_to_int(cache[f"fib_{self.n - 1}"])
-        fib_n_2 = bytes_to_int(cache[f"fib_{self.n - 2}"])
+        fib_n_1 = context.cache.get(f"fib_{self.n - 1}", type=int)
+        fib_n_2 = context.cache.get(f"fib_{self.n - 2}", type=int)
 
         # Calculate and store result
-        cache[f"fib_{self.n}"] = int_to_bytes(fib_n_1 + fib_n_2)
+        context.cache[f"fib_{self.n}"] = fib_n_1 + fib_n_2
 
 
 @pytest.mark.asyncio
@@ -170,20 +283,20 @@ async def test_runner_with_fibonacci_workflow() -> None:
         get_trace_parent_mock.return_value = "00-f8d3b65869f638c5bfe173ffb3b3e5a0-ccf5709467cafc52-01"
         job = client.jobs().submit("fibonacci", FibonacciTask(n))
 
-    cache = InMemoryCache()
-    runner = Runner(tasks=[FibonacciTask, SumResultTask], cache=cache).connect_to(client)
+    store = MemoryStore()
+    runner = Runner(tasks=[FibonacciTask, SumResultTask], cache=store).connect_to(client)
     runner.run_all()
 
-    job_cache = cache.group(str(job.id))
-    fibonacci_numbers = [bytes_to_int(job_cache[f"fib_{i}"]) for i in range(1, n + 1)]
+    sync_caches, _ = runner._executor.cache_registry.for_job(job.id)
+    job_cache = sync_caches["default"]
+    fibonacci_numbers = [job_cache.get(f"fib_{i}", type=int) for i in range(1, n + 1)]
     assert fibonacci_numbers == [1, 1, 2, 3, 5, 8, 13]
 
 
 class FlakyTask(Task):
     async def execute(self, context: ExecutionContext) -> None:
         await asyncio.sleep(0)
-        cache: JobCache = context.job_cache
-        if "succeed" in cache:
+        if await context.aio.cache.contains("succeed"):
             return  # finally succeed
 
         raise ValueError("This task always fails if the cache doesn't contain 'succeed'")
@@ -199,8 +312,8 @@ def test_runner_with_flaky_task() -> None:
         get_trace_parent_mock.return_value = "00-9680c9bfd602c4befe7b65a33a7b886d-3de78304f4cfbc40-01"
         job = client.jobs().submit("flaky-task", FlakyTask())
 
-    cache = InMemoryCache()
-    runner = Runner(tasks=[FlakyTask], cache=cache).connect_to(client)
+    store = MemoryStore()
+    runner = Runner(tasks=[FlakyTask], cache=store).connect_to(client)
 
     runner.run_all()  # task will fail
     job = job_client.find(job)  # load current job state
@@ -218,7 +331,8 @@ def test_runner_with_flaky_task() -> None:
     job = job_client.find(job)  # load current job state
     assert job.state == JobState.RUNNING
 
-    cache.group(str(job.id))["succeed"] = b"1"
+    sync_caches, _ = runner._executor.cache_registry.for_job(job.id)
+    sync_caches["default"]["succeed"] = True
     runner.run_all()  # now task will succeed
     job = job_client.find(job)  # load current job state
     assert job.state == JobState.COMPLETED
@@ -249,8 +363,7 @@ def test_runner_with_workflow_tracking_progress() -> None:
         get_trace_parent_mock.return_value = "00-98b9c13dbc61637ffb36f592a8236088-bc29f6909f0b7c5b-01"
         job = client.jobs().submit("progress-task", ProgressTask(4))
 
-    cache = InMemoryCache()
-    runner = Runner(tasks=[ProgressTask, ProgressLeafTask], cache=cache).connect_to(client)
+    runner = Runner(tasks=[ProgressTask, ProgressLeafTask], cache=MemoryStore()).connect_to(client)
 
     runner.run_all()
     job = job_client.find(job)  # load current job state
@@ -303,7 +416,7 @@ def _mock_task_runner() -> TaskRunner:
     return TaskRunner(
         MagicMock(),
         "dummy-cluster",
-        InMemoryCache(),
+        Runner(),
         NoopWorkflowTracer(),
         MagicMock(),
         RunnerContext(NoopWorkflowTracer()),
@@ -365,15 +478,13 @@ class OptionalSubtasks(Task):
 
 class FailingTask(Task):
     def execute(self, context: ExecutionContext) -> None:
-        cache = context.job_cache
-        cache["failing_task"] = b"1"  # to make sure it actually ran
+        context.cache["failing_task"] = b"1"  # to make sure it actually ran
         raise ValueError("This task always fails")
 
 
 class SucceedingTask(Task):
     def execute(self, context: ExecutionContext) -> None:
-        cache = context.job_cache
-        cache["succeeding_task"] = b"1"  # to make sure it actually ran
+        context.cache["succeeding_task"] = b"1"  # to make sure it actually ran
 
 
 def test_runner_optional_subbranch() -> None:
@@ -386,10 +497,9 @@ def test_runner_optional_subbranch() -> None:
         get_trace_parent_mock.return_value = "00-42fe17a0cc6752adf16a5a326d37f51c-795dd6a3bc5a0b81-01"
         job = client.jobs().submit("optional-subbranch-test", OptionalSubbranch())
 
-    cache = InMemoryCache()
-    runner = Runner(tasks=[OptionalSubbranch, OptionalSubtasks, FailingTask, SucceedingTask], cache=cache).connect_to(
-        client
-    )
+    runner = Runner(
+        tasks=[OptionalSubbranch, OptionalSubtasks, FailingTask, SucceedingTask], cache=MemoryStore()
+    ).connect_to(client)
 
     runner.run_all()
     job = job_client.find(job)  # load current job state
@@ -399,8 +509,9 @@ def test_runner_optional_subbranch() -> None:
     assert job.execution_stats.tasks_by_state[TaskState.FAILED_OPTIONAL] == 1
     assert job.execution_stats.tasks_by_state[TaskState.SKIPPED] == 1
 
-    assert cache.group(str(job.id))["failing_task"] == b"1"
-    assert cache.group(str(job.id))["succeeding_task"] == b"1"
+    sync_caches, _ = runner._executor.cache_registry.for_job(job.id)
+    assert sync_caches["default"]["failing_task"] == b"1"
+    assert sync_caches["default"]["succeeding_task"] == b"1"
 
 
 def test_runner_optional_subtask() -> None:
@@ -413,8 +524,7 @@ def test_runner_optional_subtask() -> None:
         get_trace_parent_mock.return_value = "00-154ffe629cc5b746584825bfbb37963d-3ed10512af70309c-01"
         job = client.jobs().submit("optional-subtasks-test", OptionalSubtasks(True))
 
-    cache = InMemoryCache()
-    runner = Runner(tasks=[OptionalSubtasks, FailingTask, SucceedingTask], cache=cache).connect_to(client)
+    runner = Runner(tasks=[OptionalSubtasks, FailingTask, SucceedingTask], cache=MemoryStore()).connect_to(client)
 
     runner.run_all()
     job = job_client.find(job)  # load current job state
@@ -423,5 +533,6 @@ def test_runner_optional_subtask() -> None:
     assert job.execution_stats.tasks_by_state[TaskState.COMPUTED] == 2
     assert job.execution_stats.tasks_by_state[TaskState.FAILED_OPTIONAL] == 1
 
-    assert cache.group(str(job.id))["failing_task"] == b"1"
-    assert cache.group(str(job.id))["succeeding_task"] == b"1"
+    sync_caches, _ = runner._executor.cache_registry.for_job(job.id)
+    assert sync_caches["default"]["failing_task"] == b"1"
+    assert sync_caches["default"]["succeeding_task"] == b"1"

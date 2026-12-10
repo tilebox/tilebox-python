@@ -19,7 +19,6 @@ from tenacity.stop import stop_base
 
 from _tilebox.client import Connection, Transport
 from _tilebox.errors import InternalServerError
-from tilebox.workflows.cache import JobCache
 from tilebox.workflows.data import ComputedTask, FailedTask, Idling, NextTaskToRun, Task, TaskLease
 from tilebox.workflows.observability._logging import StructuredLogger, logger
 from tilebox.workflows.observability.logging import initialize_logging
@@ -412,7 +411,7 @@ class TaskRunner:
         self,
         service: TaskService,
         cluster: str,
-        cache: JobCache,
+        runner: Runner,
         tracer: WorkflowTracer,
         lease_renewer: _LeaseRenewer,
         context: RunnerContext,
@@ -420,10 +419,10 @@ class TaskRunner:
         runner_logger: StructuredLogger,
         clients: _TaskClients,
     ) -> None:
-        self._runner = Runner(cache=cache)
+        self._runner = runner
         self._executor = TaskExecutor(
-            self._runner,
-            cache,
+            runner,
+            runner._legacy_cache,  # noqa: SLF001
             tracer,
             task_logger,
             context,

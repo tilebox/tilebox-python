@@ -2,12 +2,6 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from tilebox.storage._locations import (
-        StorageLocation,
-        StorageSubscriptionEvent,
-        TriggeredJob,
-    )
-    from tilebox.storage._objects import AssetAccessPolicy, ResolvedAsset
     from tilebox.storage._sync import (
         ASFStorageClient,
         CopernicusStorageClient,
@@ -15,20 +9,42 @@ if TYPE_CHECKING:
         UmbraStorageClient,
         USGSLandsatStorageClient,
     )
+    from tilebox.storage.data import (
+        AWSS3BucketReference,
+        AzureBlobReference,
+        GCSBucketReference,
+        LocalReference,
+        R2BucketReference,
+        S3CompatibleBucketReference,
+        StorageLocation,
+        StorageLocationReference,
+        StorageSubscriptionEvent,
+        TigrisBucketReference,
+        TriggeredJob,
+    )
     from tilebox.storage.events import StorageEventType
+    from tilebox.storage.objects import AssetAccessPolicy, ResolvedAsset
     from tilebox.storage.sync import AssetClient, Client
 
 __all__ = [
     "ASFStorageClient",
+    "AWSS3BucketReference",
     "AssetAccessPolicy",
     "AssetClient",
+    "AzureBlobReference",
     "Client",
     "CopernicusStorageClient",
+    "GCSBucketReference",
     "LocalFileSystemStorageClient",
+    "LocalReference",
+    "R2BucketReference",
     "ResolvedAsset",
+    "S3CompatibleBucketReference",
     "StorageEventType",
     "StorageLocation",
+    "StorageLocationReference",
     "StorageSubscriptionEvent",
+    "TigrisBucketReference",
     "TriggeredJob",
     "USGSLandsatStorageClient",
     "UmbraStorageClient",
@@ -43,11 +59,23 @@ def __getattr__(name: str) -> Any:
         case "AssetClient" | "Client":
             module = "tilebox.storage.sync"
         case "AssetAccessPolicy" | "ResolvedAsset":
-            module = "tilebox.storage._objects"
+            module = "tilebox.storage.objects"
         case "StorageEventType":
             module = "tilebox.storage.events"
-        case "StorageLocation" | "StorageSubscriptionEvent" | "TriggeredJob":
-            module = "tilebox.storage._locations"
+        case (
+            "AWSS3BucketReference"
+            | "AzureBlobReference"
+            | "GCSBucketReference"
+            | "LocalReference"
+            | "R2BucketReference"
+            | "S3CompatibleBucketReference"
+            | "StorageLocation"
+            | "StorageLocationReference"
+            | "StorageSubscriptionEvent"
+            | "TigrisBucketReference"
+            | "TriggeredJob"
+        ):
+            module = "tilebox.storage.data"
         case _:
             module = "tilebox.storage._sync"
     storage_client = getattr(import_module(module), name)

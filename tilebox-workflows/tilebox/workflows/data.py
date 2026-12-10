@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 else:
     WorkflowTracer = Any
 
-from _tilebox.workflows.v1 import storage_location_pb as storage_pb
+from tilebox.storage.proto.workflows.v1 import storage_location_pb as storage_pb
 from tilebox.workflows.v1 import automation_pb, core_pb, job_pb, task_pb, telemetry_pb, workflows_pb
 
 _VERSION_PATTERN = re.compile(r"^v(\d+)\.(\d+)$")  # matches a version string in the format "v3.2"
@@ -768,6 +768,9 @@ class ComputedTask:
         )
 
 
+_UNSET_DISPLAY: Any = object()
+
+
 @dataclass
 class FailedTask:
     task_id: UUID
@@ -792,13 +795,16 @@ class FailedTask:
         error: Exception,
         was_workflow_error: bool,
         progress_updates: list[ProgressIndicator],
+        *,
+        display: str | None = _UNSET_DISPLAY,
     ) -> "FailedTask":
+        task_display = task.display if display is _UNSET_DISPLAY else display
         # job output is limited to 1KB, so truncate the error message if necessary
-        error_message = repr(error)[: (1024 - len(task.display or "None") - 1)]
-        display = f"{task.display}" if error_message == "" else f"{task.display}\n{error_message}"
+        error_message = repr(error)[: (1024 - len(task_display or "None") - 1)]
+        formatted_display = f"{task_display}" if error_message == "" else f"{task_display}\n{error_message}"
         return cls(
             task_id=task.id,
-            display=display,
+            display=formatted_display,
             was_workflow_error=was_workflow_error,
             progress_updates=progress_updates,
         )

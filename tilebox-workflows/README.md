@@ -110,6 +110,42 @@ IDs first; other metadata does not affect ordering.
 supported. Existing workflows still expose their alias policy. A `None` policy in a response means the server did not
 report that field, rather than reporting `False`.
 
+## Job caches
+
+Configure job-scoped caches on `Runner` or `client.runner()` by passing a saved Tilebox storage location slug,
+a local `Path`, a writable `obstore` store, or `tilebox.workflows.Cache(...)` for custom prefixes or codecs:
+
+```python
+from tilebox.workflows import Cache, Runner
+
+runner = Runner(
+    tasks=[MyFirstTask],
+    caches={
+        "default": "results",
+        "scratch": Cache("scratch", prefix="tmp"),
+    },
+)
+```
+
+Inside tasks, use `context.cache` / `context.caches[name]` for synchronous access and `context.aio.cache` /
+`context.aio.caches[name]` for asynchronous access. The default `"msgspec"` codec stores raw `bytes` and
+JSON-serializable values (including dataclasses) with typed retrieval via `get(key, type=MyType)`. Use
+`context.cache.open_store()` (or `await context.aio.cache.open_store()`) for a prefix-scoped `obstore` store
+under the job's `raw/` namespace.
+
+Cache names on a runner must be distinct even when compared without case. Entry keys in a `LocalStore` follow
+the underlying filesystem's case sensitivity.
+
+`get(key)` calls the configured codec's `loads(data)`. For `get(key, type=T)`, a codec can implement
+`loads_typed(data, target_type)` to decode and validate nested types. Without that method (including with
+cloudpickle), the cache checks the decoded object with `isinstance` for ordinary classes. It does not inspect
+fields or container elements. Use `type=list` to check only the container; `type=list[Scene]` needs a typed codec.
+
+Passing `MemoryStore()` selects runner-local storage rather than using the supplied instance as a shared bucket.
+Each named cache keeps separate entry and raw stores for its 32 most recently accessed jobs. Accessing a 33rd job
+evicts both stores for the least recently used job. Reopening that job starts empty; an already-open raw handle
+continues to refer to its old store. Use a local directory or cloud storage if later tasks must recover the data.
+
 ## Concurrent worker execution
 
 A worker runtime can execute multiple tasks concurrently in one Python process. Each execution receives a newly

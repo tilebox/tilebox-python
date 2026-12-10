@@ -8,7 +8,6 @@ import pytest
 from hypothesis import given
 from protobuf.wkt.google.protobuf.descriptor_pb import FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet
 
-from _tilebox.errors import NotFoundError
 from tests.data.datasets import (
     annotated_types,
     dataset_groups,
@@ -38,6 +37,7 @@ from tilebox.datasets.data.datasets import (
 from tilebox.datasets.message_pool import get_message_type
 from tilebox.datasets.schema import Assets, Authentication, Links, ProcessingSoftware, Provider, Storage
 from tilebox.datasets.v1 import core_pb, data_access_pb, dataset_type_pb
+from tilebox.errors import NotFoundError
 
 
 @given(field_annotations())

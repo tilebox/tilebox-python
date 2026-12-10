@@ -1,6 +1,6 @@
 from enum import Enum
 
-from _tilebox.workflows.v1 import storage_location_pb as pb
+from tilebox.storage.proto.workflows.v1 import storage_location_pb as pb
 
 
 class StorageEventType(Enum):

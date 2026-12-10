@@ -2,7 +2,9 @@ from dataclasses import replace
 from typing import Self
 from uuid import UUID
 
-from _tilebox.workflows.v1.storage_location_pb import TriggeredStorageEvent as TriggeredStorageEventMessage
+from tilebox.storage.proto.workflows.v1.storage_location_pb import (
+    TriggeredStorageEvent as TriggeredStorageEventMessage,
+)
 from tilebox.workflows.data import (
     StorageEventType,
     TriggeredStorageEvent,

@@ -9,7 +9,6 @@ from hypothesis import assume, given, settings
 from hypothesis.stateful import Bundle, RuleBasedStateMachine, consumes, invariant, rule
 from hypothesis.strategies import lists
 
-from _tilebox.errors import ArgumentError, NotFoundError
 from tests.data.collection import collection_infos, collection_names
 from tests.data.datapoint import example_datapoints, paginated_query_results
 from tests.data.datasets import example_dataset_type, example_dataset_type_url
@@ -38,6 +37,7 @@ from tilebox.datasets.v1.core_pb import Collection as CollectionMessage
 from tilebox.datasets.v1.core_pb import CollectionInfo as CollectionInfoMessage
 from tilebox.datasets.v1.data_access_pb import QueryResultPage as QueryResultPageMessage
 from tilebox.datasets.v1.timeseries_pb import TimeseriesDatasetChunk as TimeseriesDatasetChunkMessage
+from tilebox.errors import ArgumentError, NotFoundError
 
 
 @pytest.mark.parametrize(("start", "end"), [(0, 86400), (-86400, 0), (0.5, 1)])

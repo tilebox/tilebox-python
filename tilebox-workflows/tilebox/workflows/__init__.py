@@ -2,16 +2,21 @@ import os
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from tilebox.workflows.cache import Cache
     from tilebox.workflows.client import Client
     from tilebox.workflows.data import Job
     from tilebox.workflows.runner.runner import Runner
     from tilebox.workflows.task import ExecutionContext, Task
 
-__all__ = ["Client", "ExecutionContext", "Job", "Runner", "Task"]
+__all__ = ["Cache", "Client", "ExecutionContext", "Job", "Runner", "Task"]
 
 
 def __getattr__(name: str) -> Any:
     match name:
+        case "Cache":
+            from tilebox.workflows.cache import Cache  # noqa: PLC0415
+
+            value = Cache
         case "Client":
             from tilebox.workflows.client import Client  # noqa: PLC0415
 

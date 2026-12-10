@@ -59,11 +59,11 @@ class Registry:
         Providers are invoked on reads, not during resolution. Environment or
         profile discovery must be implemented by an explicitly supplied provider.
         """
-        from tilebox.storage._authentication import register_authentication  # noqa: PLC0415
-        from tilebox.storage._backends import register_backends  # noqa: PLC0415
+        from tilebox.storage.assets.auth import register_authentication  # noqa: PLC0415
+        from tilebox.storage.assets.stores import register_stores  # noqa: PLC0415
 
         registry = cls()
-        register_backends(registry)
+        register_stores(registry)
         register_authentication(registry, s3_credentials or {})
         return registry
 

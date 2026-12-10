@@ -1,18 +1,20 @@
 """Shared asset resolution, object paths, and store-level I/O helpers."""
 
-from __future__ import annotations
-
+import functools
+import inspect
 import os
+import re
 import threading
-from collections.abc import AsyncIterator, Generator, Iterator, Mapping
+import warnings
+from collections.abc import AsyncIterator, Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, Literal
-from uuid import uuid4
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, TypeVar, cast
+from uuid import UUID, uuid4
 
-from tilebox.storage._registry import Registry, StoreSpec, uri_scheme
+from tilebox.storage.assets import Registry, StoreSpec, uri_scheme
 
 if TYPE_CHECKING:
     from async_geotiff import GeoTIFF
@@ -59,12 +61,12 @@ class ResolvedAsset:
         authentication_scheme: Selected authentication metadata, if available.
     """
 
-    asset: Asset
-    location: AssetLocation
-    store: ObjectStore
+    asset: "Asset"
+    location: "AssetLocation"
+    store: "ObjectStore"
     path: str
-    storage_scheme: StorageScheme | None
-    authentication_scheme: AuthenticationScheme | None
+    storage_scheme: "StorageScheme | None"
+    authentication_scheme: "AuthenticationScheme | None"
 
     @property
     def href(self) -> str:
@@ -79,26 +81,32 @@ class AssetResolver:
         self,
         *,
         policy: AssetAccessPolicy | None = None,
-        s3_credentials: Mapping[str, S3CredentialProvider] | None = None,
+        s3_credentials: "Mapping[str, S3CredentialProvider] | None" = None,
     ) -> None:
         self.policy = policy or AssetAccessPolicy()
         self._registry = Registry.default(s3_credentials=s3_credentials)
         self._stores: dict[StoreSpec, ObjectStore] = {}
         self._stores_lock = threading.Lock()
 
-    def _ordered_candidates(self, asset: Asset) -> list[tuple[str, AssetLocation]]:
+    def _ordered_candidates(self, asset: "Asset") -> "list[tuple[str, AssetLocation]]":
         candidates = [("primary", asset.primary), *asset.alternates.items()]
         rank = {scheme: index for index, scheme in enumerate(self.policy.preferred_schemes)}
         candidates.sort(key=lambda item: rank.get(uri_scheme(item[1].href), len(rank)))
         return candidates
 
-    def _store_for(self, spec: StoreSpec) -> ObjectStore:
+    def _store_for(self, spec: StoreSpec) -> "ObjectStore":
         with self._stores_lock:
             store = self._stores.get(spec)
             if store is None:
                 store = self._registry.create_store(spec)
                 self._stores[spec] = store
         return store
+
+
+def validate_slug(slug: str) -> str:
+    if not re.fullmatch(r"[a-zA-Z0-9-]{1,100}", slug):
+        raise ValueError("Expected a storage location slug (1-100 letters, digits or hyphens)")
+    return slug
 
 
 def object_path(path: str) -> str:
@@ -116,7 +124,7 @@ def object_path(path: str) -> str:
 
 
 def put_args(
-    store: ObjectStore,
+    store: "ObjectStore",
     *,
     content_type: str | None,
     overwrite: bool,
@@ -151,35 +159,30 @@ def check_size(size: int | None, max_bytes: int | None) -> None:
         raise ValueError(f"asset size {size} exceeds max_bytes={max_bytes}")
 
 
-def validate_geotiff_media_type(asset: Asset) -> None:
-    media_type = (asset.media_type or "").lower()
-    if media_type and not media_type.startswith(("image/tiff", "image/geotiff", "application/geotiff")):
-        raise ValueError(f"asset media type {asset.media_type!r} is not compatible with GeoTIFF")
-
-
-def read_store_bytes(store: ObjectStore, key: str, *, max_bytes: int | None = None) -> bytes:
+def read_store_bytes(store: "ObjectStore", key: str, *, max_bytes: int | None = None) -> bytes:
     import obstore  # noqa: PLC0415
 
     result = obstore.get(store, key)
     if max_bytes is None:
         return bytes(result.bytes())
     check_size(result.meta.get("size"), max_bytes)
-    data = bytearray()
+    chunks: list[bytes] = []
+    total = 0
     for chunk in result:
-        check_size(len(data) + len(chunk), max_bytes)
-        data.extend(bytes(chunk))
-    return bytes(data)
+        total += len(chunk)
+        check_size(total, max_bytes)
+        chunks.append(chunk)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
 
 
-def iter_store_bytes(store: ObjectStore, key: str) -> Iterator[bytes]:
+def iter_store_bytes(store: "ObjectStore", key: str) -> Iterator[bytes]:
     import obstore  # noqa: PLC0415
 
-    for chunk in obstore.get(store, key):
-        yield bytes(chunk)
+    yield from obstore.get(store, key)
 
 
 def download_store_object(
-    store: ObjectStore,
+    store: "ObjectStore",
     key: str,
     destination: str | PathLike[str],
     *,
@@ -192,30 +195,32 @@ def download_store_object(
     return target
 
 
-async def read_store_bytes_async(store: ObjectStore, key: str, *, max_bytes: int | None = None) -> bytes:
+async def read_store_bytes_async(store: "ObjectStore", key: str, *, max_bytes: int | None = None) -> bytes:
     import obstore  # noqa: PLC0415
 
     result = await obstore.get_async(store, key)
     if max_bytes is None:
         return bytes(await result.bytes_async())
     check_size(result.meta.get("size"), max_bytes)
-    data = bytearray()
+    chunks: list[bytes] = []
+    total = 0
     async for chunk in result:
-        check_size(len(data) + len(chunk), max_bytes)
-        data.extend(bytes(chunk))
-    return bytes(data)
+        total += len(chunk)
+        check_size(total, max_bytes)
+        chunks.append(chunk)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
 
 
-async def iter_store_bytes_async(store: ObjectStore, key: str) -> AsyncIterator[bytes]:
+async def iter_store_bytes_async(store: "ObjectStore", key: str) -> AsyncIterator[bytes]:
     import obstore  # noqa: PLC0415
 
     result = await obstore.get_async(store, key)
     async for chunk in result:
-        yield bytes(chunk)
+        yield chunk
 
 
 async def download_store_object_async(
-    store: ObjectStore,
+    store: "ObjectStore",
     key: str,
     destination: str | PathLike[str],
     *,
@@ -232,12 +237,53 @@ async def download_store_object_async(
 
 
 async def open_store_geotiff(
-    store: ObjectStore,
+    store: "ObjectStore",
     key: str,
     *,
     prefetch: int = 32768,
     multiplier: float = 2.0,
-) -> GeoTIFF:
+) -> "GeoTIFF":
     from async_geotiff import GeoTIFF  # noqa: PLC0415
 
     return await GeoTIFF.open(key, store=store, prefetch=prefetch, multiplier=multiplier)
+
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def _is_asset_call(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+    if "asset" in kwargs and not args and "location" not in kwargs:
+        return True
+    if not args:
+        return False
+    first = args[0]
+    return not isinstance(first, (str, UUID)) and hasattr(first, "primary") and hasattr(first, "alternates")
+
+
+def deprecate_asset_shortcut(method: _F) -> _F:
+    """Forward legacy ``Client.<method>(asset, ...)`` calls to ``client.assets.<method>()`` at runtime.
+
+    Preserves the wrapped method's exact signature and type annotations so passing an ``Asset`` does not type-check.
+    """
+    name: str = cast(Any, method).__name__
+    message = f"Passing an Asset to Client.{name}() is deprecated; use client.assets.{name}() instead."
+
+    if inspect.iscoroutinefunction(method):
+
+        @functools.wraps(method)
+        async def async_wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+            if _is_asset_call(args, kwargs):
+                warnings.warn(message, DeprecationWarning, stacklevel=2)
+                return await getattr(self.assets, name)(*args, **kwargs)
+            return await method(self, *args, **kwargs)
+
+        return cast(_F, async_wrapper)
+
+    @functools.wraps(method)
+    def sync_wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if _is_asset_call(args, kwargs):
+            warnings.warn(message, DeprecationWarning, stacklevel=2)
+            return getattr(self.assets, name)(*args, **kwargs)
+        return method(self, *args, **kwargs)
+
+    return cast(_F, sync_wrapper)

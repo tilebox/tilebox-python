@@ -14,8 +14,8 @@ from obstore.store import AzureStore, GCSStore, LocalStore, S3Store
 
 from _tilebox.time import datetime_to_timestamp
 from _tilebox.uuid import must_uuid_to_uuid_message
-from _tilebox.workflows.v1 import storage_access_pb as access
-from tilebox.storage._location_stores import session_store
+from tilebox.storage.location_stores import session_store
+from tilebox.storage.proto.workflows.v1 import storage_access_pb as access
 
 _ID = must_uuid_to_uuid_message(UUID("a43ffe65-39e9-47ec-b9d6-74eaa2d85b76"))
 Mode = access.StorageCredentialMode

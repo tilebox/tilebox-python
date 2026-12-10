@@ -1,7 +1,7 @@
 import logging
 import os
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Self, TypedDict
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -14,7 +14,7 @@ from tilebox.datasets.aio import Client as AsyncDatasetsClient
 from tilebox.storage import Client as StorageClient
 from tilebox.storage.aio import Client as AsyncStorageClient
 from tilebox.workflows.automations.client import AutomationClient
-from tilebox.workflows.cache import JobCache, NoCache
+from tilebox.workflows.cache import CacheLike, JobCache
 from tilebox.workflows.clusters.client import ClusterClient, ClusterSlugLike, to_cluster_slug
 from tilebox.workflows.data import (
     RunnerContext,
@@ -25,6 +25,7 @@ from tilebox.workflows.observability.logging import (
     initialize_logging,
 )
 from tilebox.workflows.observability.tracing import WorkflowTracer
+from tilebox.workflows.runner.runner import Runner
 from tilebox.workflows.runner.task_runner import TaskRunner, _LeaseRenewer
 from tilebox.workflows.runner.task_service import TaskService
 from tilebox.workflows.task import AsyncClients, Task, _TaskClients
@@ -139,35 +140,40 @@ class Client:
         self,
         cluster: ClusterSlugLike | None = None,
         tasks: list[type[Task]] | None = None,
-        cache: JobCache | None = None,
+        cache: CacheLike | JobCache | None = None,
         context: type[RunnerContext] | None = None,
+        *,
+        caches: Mapping[str, CacheLike] | None = None,
     ) -> TaskRunner:
         """Initialize a task runner.
 
         Args:
             cluster: The cluster to run tasks on. If not provided, the default cluster will be used.
             tasks: A list of task the runner is able to execute.
-            cache: The cache to share between tasks.
+            cache: Default job cache configuration (a storage location slug, UUID, local ``Path``, obstore store, or
+                ``Cache(...)``). Passing a legacy ``JobCache`` instance is deprecated.
             context: The type of the runner context to use. Defaults to RunnerContext.
+            caches: Named job cache configurations. Mutually exclusive with ``cache``.
 
         Returns:
             A task runner.
         """
+        return self._build_runner(Runner(tasks=tasks, cache=cache, caches=caches, context=context), cluster)
+
+    def _build_runner(self, runner: Runner, cluster: ClusterSlugLike | None) -> TaskRunner:
         # Stage 3: direct runners have no initialization RPC. Configure API + stdout
         # logging here, before API calls or the lease-renewal process are started.
         initialize_logging(**self._auth, service=self._name)
-        if cache is None:
-            cache = NoCache()  # a no-op cache that will raise an error if it's used
 
         found_cluster = self.clusters().find(to_cluster_slug(cluster or ""))
 
-        runner_context_type = context or RunnerContext
+        runner_context_type = runner.context or RunnerContext
         runner_context = runner_context_type(self._tracer)
 
-        task_runner = TaskRunner(
+        return TaskRunner(
             TaskService(self._task_service),
             found_cluster.slug,
-            cache,
+            runner,
             self._tracer,
             _LeaseRenewer(**self._auth, transport=self._connection.transport),
             runner_context,
@@ -175,11 +181,6 @@ class Client:
             task_logger=self._task_logger,
             runner_logger=self._runner_logger,
         )
-
-        for task in tasks or []:
-            task_runner.register(task)
-
-        return task_runner
 
     def clusters(self) -> ClusterClient:
         """

@@ -13,12 +13,12 @@ from protobuf.wkt import Empty
 
 from _tilebox.time import datetime_to_timestamp
 from _tilebox.uuid import must_uuid_to_uuid_message
-from _tilebox.workflows.v1 import storage_access_pb as access
-from _tilebox.workflows.v1 import storage_location_pb as locations
 from tilebox.query import Pagination
 from tilebox.storage import Client, StorageEventType
 from tilebox.storage.aio import Client as AsyncClient
-from tilebox.storage.v1.storage_location_connect import (
+from tilebox.storage.proto.workflows.v1 import storage_access_pb as access
+from tilebox.storage.proto.workflows.v1 import storage_location_pb as locations
+from tilebox.storage.proto.workflows.v1.storage_location_connect import (
     StorageLocationServiceSync,
     StorageLocationServiceWSGIApplication,
 )
@@ -432,3 +432,100 @@ async def test_tbx_asset_shares_session_cache_with_open_obstore(
     assert location_service == [
         access.CreateStorageAccessSessionRequest(slug="trigger-bucket", access=access.StorageAccessPermission.READ)
     ]
+
+
+@pytest.mark.parametrize(
+    ("proto_ref", "expected"),
+    [
+        (
+            locations.StorageLocationReference(
+                type=locations.StorageType.AWS_S3,
+                aws_s3_bucket=locations.AWSS3BucketReference(bucket="b", region="eu-west-1", requester_pays=True),
+                default_prefix="raw/",
+            ),
+            ("raw/", "AWSS3BucketReference", {"bucket": "b", "region": "eu-west-1", "requester_pays": True}),
+        ),
+        (
+            locations.StorageLocationReference(
+                type=locations.StorageType.GCS,
+                gcs_bucket=locations.GCSBucketReference(bucket="g", project_id="proj", location="EU"),
+            ),
+            ("", "GCSBucketReference", {"bucket": "g", "project_id": "proj", "location": "EU"}),
+        ),
+        (
+            locations.StorageLocationReference(
+                type=locations.StorageType.AZURE_BLOB,
+                azure_blob=locations.AzureBlobReference(
+                    storage_account_resource_id="/subs/1/acc", container="c", region="westeurope"
+                ),
+            ),
+            (
+                "",
+                "AzureBlobReference",
+                {"storage_account_resource_id": "/subs/1/acc", "container": "c", "region": "westeurope"},
+            ),
+        ),
+        (
+            locations.StorageLocationReference(
+                type=locations.StorageType.LOCAL,
+                local=locations.LocalReference(path="/data"),
+            ),
+            ("", "LocalReference", {"path": "/data"}),
+        ),
+        (
+            locations.StorageLocationReference(
+                type=locations.StorageType.S3_COMPATIBLE,
+                s3_compatible_bucket=locations.S3CompatibleBucketReference(
+                    bucket="s", endpoint="https://minio.test", region="auto", force_path_style=True
+                ),
+            ),
+            (
+                "",
+                "S3CompatibleBucketReference",
+                {"bucket": "s", "endpoint": "https://minio.test", "region": "auto", "force_path_style": True},
+            ),
+        ),
+        (
+            locations.StorageLocationReference(
+                type=locations.StorageType.CLOUDFLARE_R2,
+                r2_bucket=locations.R2BucketReference(bucket="r", endpoint="https://r2.test"),
+            ),
+            ("", "R2BucketReference", {"bucket": "r", "endpoint": "https://r2.test"}),
+        ),
+        (
+            locations.StorageLocationReference(
+                type=locations.StorageType.TIGRIS,
+                tigris_bucket=locations.TigrisBucketReference(bucket="t"),
+            ),
+            ("", "TigrisBucketReference", {"bucket": "t"}),
+        ),
+        (
+            locations.StorageLocationReference(type=locations.StorageType.UNSPECIFIED),
+            ("", None, None),
+        ),
+    ],
+)
+def test_storage_location_converts_reference_dataclasses(
+    proto_ref: locations.StorageLocationReference,
+    expected: tuple[str, str | None, dict[str, object] | None],
+) -> None:
+    from dataclasses import asdict  # noqa: PLC0415
+
+    from tilebox.storage import StorageLocation  # noqa: PLC0415
+
+    parsed = StorageLocation.from_message(
+        locations.StorageLocation(
+            id=must_uuid_to_uuid_message(_ID),
+            slug="my-loc",
+            name="My Location",
+            reference=proto_ref,
+        )
+    )
+    prefix, ref_name, fields = expected
+    assert parsed.default_prefix == prefix
+    if ref_name is None:
+        assert parsed.reference is None
+    else:
+        assert parsed.reference is not None
+        assert type(parsed.reference).__name__ == ref_name
+        assert asdict(parsed.reference) == fields

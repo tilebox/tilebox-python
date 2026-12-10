@@ -1,7 +1,5 @@
 """HTML formatting and ipywidgets for interactive display of Tilebox Workflow jobs."""
 
-from __future__ import annotations
-
 # some CSS helpers for our Jupyter HTML snippets - inspired by xarray's interactive display
 import random
 from collections.abc import Callable
@@ -336,7 +334,7 @@ _BAR_COLORS = {
 }
 
 
-def _progress_indicator_bar(label: str, done: int, total: int, state: JobState) -> HBox:
+def _progress_indicator_bar(label: str, done: int, total: int, state: JobState) -> "HBox":
     from ipywidgets import HTML, HBox, IntProgress  # noqa: PLC0415
 
     percentage = done / total if total > 0 else 0 if done <= total else 1

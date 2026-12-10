@@ -9,13 +9,13 @@ from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
+from obstore.store import MemoryStore
 from protobuf.wkt.google.protobuf.empty_pb import Empty
 
 from _tilebox.uuid import uuid_message_to_optional_uuid
 from tilebox.datasets.assets.assets import Asset, AssetLocation
 from tilebox.datasets.uuid import must_uuid_to_uuid_message
 from tilebox.workflows import ExecutionContext, Runner, Task
-from tilebox.workflows.cache import InMemoryCache, JobCache
 from tilebox.workflows.data import ExecutionStats, Job, JobState, RunnerContext, TaskState
 from tilebox.workflows.data import Task as TaskData
 from tilebox.workflows.observability._logging import StructuredLogger
@@ -27,7 +27,7 @@ from tilebox.workflows.v1.worker_connect import WorkerServiceClientSync
 from tilebox.workflows.v1.workflows_pb import Workflow as WorkflowMessage
 
 
-def test_worker_executes_tasks_concurrently_with_isolated_execution_state(
+def test_worker_executes_tasks_concurrently_with_isolated_execution_state(  # noqa: PLR0915
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -61,16 +61,17 @@ def test_worker_executes_tasks_concurrently_with_isolated_execution_state(
                     (self.label, id(self), id(context), id(context.runner_context), id(asyncio.get_running_loop()))
                 )
 
-            cache: JobCache = context.job_cache
             asset = Asset(key=self.label, primary=AssetLocation((tmp_path / self.label).as_uri()))
-            cache[self.label] = assert_type(await context.aio.storage.read_bytes(asset), bytes)
+            await context.aio.cache.set(
+                self.label, assert_type(await context.aio.storage.assets.read_bytes(asset), bytes)
+            )
             context.logger.info("Concurrent task executing", label=self.label)
             context.progress(self.label).add(1)
             self.barrier.wait(timeout=5)
             context.progress(self.label).done(1)
 
-    cache = InMemoryCache()
-    runner = Runner(tasks=[ConcurrentTask], cache=cache, context=SharedRunnerContext)
+    store = MemoryStore()
+    runner = Runner(tasks=[ConcurrentTask], cache=store, context=SharedRunnerContext)
     monkeypatch.setenv("TILEBOX_API_URL", "https://worker.example")
     monkeypatch.setenv("TILEBOX_API_KEY", "worker-key")
     caplog.set_level(logging.INFO, logger="tilebox.workflows.tests.shared-worker")
@@ -120,7 +121,11 @@ def test_worker_executes_tasks_concurrently_with_isolated_execution_state(
     assert len({observation[2] for observation in ConcurrentTask.observations}) == 2
     assert {observation[3] for observation in ConcurrentTask.observations} == {id(SharedRunnerContext.instances[0])}
     assert len({observation[4] for observation in ConcurrentTask.observations}) == 2
-    assert sorted(cache.group(str(job.id)).items()) == [("first", b"first"), ("second", b"second")]
+    assert server._service._executor is not None
+    assert sorted(server._service._executor.cache_registry.for_job(job.id)[0]["default"].items()) == [
+        ("first", b"first"),
+        ("second", b"second"),
+    ]
 
     log_attributes = [
         record.tilebox_structured_log_attributes  # ty: ignore[missing-attribute]
@@ -143,21 +148,20 @@ def test_worker_preserves_execution_scope_across_concurrent_descendants(  # noqa
 
     class Grandchild(Task):
         def execute(self, context: ExecutionContext) -> None:
-            context.current_task.display = str(context.current_task.identifier.workflow_id)
+            context.display = str(context.job_id)
 
     class Child(Task):
         def execute(self, context: ExecutionContext) -> None:
             future = context.submit_subtask(Grandchild())
-            assert future.identifier().workflow_id == context.current_task.identifier.workflow_id
+            context.display = str(future.identifier().workflow_id)
 
     class Parent(Task):
         def execute(self, context: ExecutionContext) -> None:
             barrier.wait(timeout=5)
-            context.current_task.display = str(context.current_task.identifier.workflow_id)
             futures = [context.submit_subtask(Child()), *context.submit_subtasks([Child(), Child()])]
-            assert all(
-                future.identifier().workflow_id == context.current_task.identifier.workflow_id for future in futures
-            )
+            inherited_scope = futures[0].identifier().workflow_id
+            assert all(future.identifier().workflow_id == inherited_scope for future in futures)
+            context.display = str(inherited_scope)
 
     fake_client = MagicMock()
     fake_client._tracer = NoopWorkflowTracer()
@@ -216,6 +220,7 @@ def test_worker_preserves_execution_scope_across_concurrent_descendants(  # noqa
                             )
                             result = worker.execute_task(child, headers=headers).computed_task
                             assert result is not None
+                            assert result.display == str(child_scope)
                             assert result.sub_tasks is not None
                             grandchildren = result.sub_tasks
                             grandchild_identifier = grandchildren.identifier_lookup[0]
@@ -228,7 +233,7 @@ def test_worker_preserves_execution_scope_across_concurrent_descendants(  # noqa
                             )
                             final = worker.execute_task(grandchild, headers=headers).computed_task
                             assert final is not None
-                            assert final.display == str(child_scope)
+                            assert final.display == str(job.id)
                     assert child_scopes == [scope, scope, scope]
                 assert worker.list_registered_tasks(Empty(), headers=headers) == discovered
                 worker.shutdown_worker(Empty(), headers=headers)
