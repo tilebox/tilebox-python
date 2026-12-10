@@ -10,13 +10,12 @@ from collections import deque
 from collections.abc import AsyncGenerator
 from typing import Any
 
-from opentelemetry.instrumentation.log_utils import std_to_otel
 from opentelemetry.semconv.attributes import exception_attributes
 from protobuf import Oneof
 
 from tilebox.workflows._otel.opentelemetry.proto.common.v1.common_pb import AnyValue, ArrayValue, KeyValue, KeyValueList
 from tilebox.workflows._otel.opentelemetry.proto.logs.v1.logs_pb import LogRecord, SeverityNumber
-from tilebox.workflows.observability._logging import _record_attributes
+from tilebox.workflows.observability._logging import _record_attributes, _std_to_otel_severity
 
 _MAX_RECORD_SIZE = 1024 * 1024
 _MANAGED_RUNTIME = bool(os.environ.get("TILEBOX_RUNTIME_DIR") and os.environ.get("TILEBOX_RUNTIME_TOKEN"))
@@ -172,7 +171,7 @@ def _hex_id(value: Any, size: int) -> bytes:
 
 
 def _severity_number(level: int) -> SeverityNumber:
-    return SeverityNumber(std_to_otel(level).value)
+    return SeverityNumber(_std_to_otel_severity(level))
 
 
 managed_log_queue = _LogQueue() if _MANAGED_RUNTIME else None

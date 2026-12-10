@@ -92,6 +92,16 @@ class StructuredLogger:
         )
 
 
+def _std_to_otel_severity(levelno: int) -> int:
+    """Map a Python logging level number to an OpenTelemetry SeverityNumber value."""
+    if levelno < logging.DEBUG:
+        return 0
+    if levelno >= 53:
+        return 24
+    band, offset = divmod(levelno, 10)
+    return band * 4 + 1 + min(offset, 3)
+
+
 root_logger = logging.getLogger(_LOGGING_NAMESPACE)
 root_logger.setLevel(logging.DEBUG)
 # Prevent lastResort stderr output before initialization or when the console is disabled.

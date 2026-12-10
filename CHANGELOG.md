@@ -7,63 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.0] - 2026-12-10
+
 ### Added
 
-- Workflow tasks can use `context.datasets`, `context.storage`, `context.jobs`, `context.display`, and
-  `context.job_id` directly on `ExecutionContext` (with the runner's API credentials for clients).
-  For async I/O, use `context.aio.datasets` and `context.aio.storage`.
-- `tilebox-workflows`: Added `tilebox.workflows.testing` with `TestRunner`, `InMemoryStorage`, `InMemoryDatasets`,
-  `InMemoryJobClient`, and typed result objects (`TaskResult`, `JobResult`, `SubmittedTask`, `LogEntry`) for testing
-  single tasks (`run_task`), sequential multi-task jobs (`run_job`), and standalone context helpers (`context`) using
-  in-memory or local-directory storage and caches, plus `Runner.tasks` for explicit task registration checks.
-- `tilebox-workflows`: Configure job-scoped runner caches on `Runner` or `client.runner()` with `cache=` or named
-  `caches={...}`, accepting a saved Tilebox storage location slug/UUID, local `Path`, writable `obstore` store, or
-  `tilebox.workflows.Cache(target, *, prefix="jobs", codec="msgspec")`. Tasks read and write values via
-  `context.cache` / `context.caches[name]` (sync) and `context.aio.cache` / `context.aio.caches[name]` (async),
-  with typed `get(..., type=T)` decoding sharing the workflow task codec registry (including `AssetCollection` and
-  `Asset`), nested `group()` views, opt-in `codec="cloudpickle"` or custom `CacheCodec` serializers, date-partitioned
-  `<prefix>/YYYYMMDD/<job-id>/<cache-name>/{entries,raw}` keys, and `open_store()` for job-scoped raw `obstore`
-  access. In-memory caches retain only the 32 most recently used jobs per named cache and runner; eviction drops both
-  entries and raw storage.
-- `tilebox-datasets`: Omit `temporal_extent` to query all time, or pass `(None, end)` or `(start, None)` for a one-sided range.
-  Resolve compiled ingestion messages back into an `AssetCollection` with `AssetCollection.from_fields()`, build
-  `tbx://<slug>/<path>` asset locations backed by saved Tilebox storage locations with `AssetLocation.from_storage()`,
-  and pass `AssetCollection` or `Sequence[Asset]` directly to the `assets` field during `collection.ingest()`.
-- `tilebox-storage`: Open a saved location by slug as a native obstore store with `Client.open_obstore()`
-  in the blocking or async client. Both clients provide `(location, path)` helpers (`read_bytes()`, `iter_bytes()`,
-  `download()`, `write_bytes()`, `upload()`, plus async `open_geotiff()`) directly on `Client`, and dataset asset
-  helpers (`resolve()`, `read_bytes()`, `iter_bytes()`, `download()`, plus async `open_geotiff()`) on `client.assets`
-  — including `tbx://<slug>/<path>` assets resolved through cached read-only storage location sessions (with fallback
-  to supported alternates). Stores are cached on the client per `(slug, write)` so opening a store requires one session
-  request, and obstore renews temporary
-  credentials on demand using the location UUID. By default, delegated credentials can write and delete
-  objects if the location allows writes. Pass `write=False` for read-only credentials or `write=True`
-  to require delegated writes. Signed AWS S3
-  requests honor the location's Requester Pays configuration. `StorageLocation.default_prefix`
-  reports the starting folder for browsing; object keys remain bucket-relative.
+- `tilebox-storage`: Open saved Tilebox storage locations as native `obstore` stores with `Client.open_obstore()`
+  (sync `tilebox.storage.Client` and async `tilebox.storage.aio.Client`). Stores are cached per `(slug, write)`,
+  renew delegated credentials automatically, honor AWS S3 Requester Pays, and default to the location's configured
+  write access (`write=False` for read-only, `write=True` to require writes). Both clients provide `(location, path)`
+  helpers (`read_bytes()`, `iter_bytes()`, `download()`, `write_bytes()`, `upload()`, plus async `open_geotiff()`),
+  dataset asset helpers on `client.assets` including `tbx://<slug>/<path>` resolution with alternate fallback, and
+  typed provider reference dataclasses on `StorageLocation.reference` alongside `StorageLocation.default_prefix`.
+- `tilebox-datasets`: Omit `temporal_extent` to query all time, or pass `(None, end)` or `(start, None)` for a
+  one-sided range. Build `tbx://<slug>/<path>` asset locations with `AssetLocation.from_storage()`, resolve compiled
+  ingestion messages back with `AssetCollection.from_fields()`, and pass `AssetCollection` or `Sequence[Asset]`
+  directly to `assets` fields in `collection.ingest()`.
+- `tilebox-workflows`: Expose `context.datasets`, `context.storage`, `context.jobs`, `context.display`, and
+  `context.job_id` directly on `ExecutionContext` (with the runner's API credentials), plus `context.aio.datasets`
+  and `context.aio.storage` for async I/O.
+- `tilebox-workflows`: Configure job-scoped caches on `Runner` or `client.runner()` via `cache=` or named
+  `caches={...}` using a storage location slug/UUID, local `Path`, writable `obstore` store, or
+  `tilebox.workflows.Cache(target, *, prefix="jobs", codec="msgspec")`. Tasks access entries via `context.cache` /
+  `context.caches[name]` (sync) and `context.aio.cache` / `context.aio.caches[name]` (async) with typed
+  `get(..., type=T)` decoding (sharing the task codec registry including `AssetCollection` and `Asset`), nested
+  `group()` views, opt-in `codec="cloudpickle"` or custom `CacheCodec` serializers, and `open_store()` for job-scoped
+  raw `obstore` access. In-memory caches retain the 32 most recently used jobs per named cache and runner.
+- `tilebox-workflows`: Add `tilebox.workflows.testing` (`TestRunner`, `InMemoryStorage`, `InMemoryDatasets`,
+  `InMemoryJobClient`, and typed result objects `TaskResult`, `JobResult`, `SubmittedTask`, `LogEntry`) for testing
+  single tasks (`run_task`), multi-task jobs (`run_job`), and context helpers (`context`), plus `Runner.tasks`.
 
 ### Changed
 
-- `tilebox-storage`: Moved dataset asset methods (`resolve()`, `read_bytes()`, `iter_bytes()`, `download()`, and async
-  `open_geotiff()`) from `tilebox.storage.aio.Client` onto `client.assets` (and symmetrically on sync
-  `tilebox.storage.Client.assets`), removed the standalone module-level `read_bytes`, `iter_bytes`, `download`, and
-  `open_geotiff` functions from `tilebox.storage.aio`, made `tilebox.storage.aio.Client.assets.resolve()` asynchronous
-  to support `tbx://<slug>/<path>` storage-location sessions, and changed `download()`'s default from `overwrite=False`
-  to `overwrite=True` (replacing existing local files atomically unless `overwrite=False` is passed). Passing an `Asset`
-  directly to `Client.read_bytes()`, `iter_bytes()`, `download()`, or `open_geotiff()` remains supported at runtime
-  with a `DeprecationWarning`.
-- Tilebox RPC clients reuse HTTP connections across clients in the same process. Datasets and storage clients
-  no longer need closing. Closing a workflows client still flushes its tracing exporter.
-- `tilebox-workflows`: Replace `client.storage_locations().all()` with `storage.locations()` and
-  `.find(id)` with `storage.location(slug)`, where `storage` is a `tilebox.storage.Client`.
-  Use `storage.list_events(slug)` for subscription history and pass `starting_after=events[-1]` to continue.
-  History entries and task triggers use the same `tilebox.storage.StorageEventType`. The Python SDK no longer exposes
-  `create()` or `update()` for storage locations.
-- Configure storage-event automations by location slug. In triggered tasks, pass
-  `self.trigger.storage_location_id` (a UUID) and `self.trigger.object_key` to the storage client.
+- `tilebox-storage`: Move dataset asset methods (`resolve()`, `read_bytes()`, `iter_bytes()`, `download()`, and async
+  `open_geotiff()`) from `Client` onto `client.assets` (sync and async), remove the standalone module-level
+  `read_bytes`, `iter_bytes`, `download`, and `open_geotiff` functions from `tilebox.storage.aio`, make
+  `tilebox.storage.aio.Client.assets.resolve()` async for `tbx://` sessions, and change `download()`'s default from
+  `overwrite=False` to `overwrite=True` (atomic replacement).
+- `tilebox-workflows`: Replace `client.storage_locations().all()` and `.find(id)` with `storage.locations()` and
+  `storage.location(slug)` on `tilebox.storage.Client`, and use `storage.list_events(slug, starting_after=...)` for
+  subscription history (sharing `tilebox.storage.StorageEventType`). Remove `create()` and `update()` for storage
+  locations from the Python SDK. Configure storage-event automations by location slug; triggered tasks expose
+  `self.trigger.storage_location_id` (UUID) and `self.trigger.object_key`.
+- Reuse HTTP connections across Tilebox RPC clients in the same process. Datasets and storage clients no longer need
+  closing; closing a workflows client still flushes its tracing exporter.
 
 ### Deprecated
 
+- `tilebox-datasets`: `Client.close()` and using `Client` as a context manager (`with` / `async with`) are deprecated
+  no-ops and emit `DeprecationWarning`.
+- `tilebox-storage`: Passing an `Asset` directly to `Client.read_bytes()`, `iter_bytes()`, `download()`, or
+  `open_geotiff()` is deprecated in favor of `client.assets.<method>()` (retained at runtime with a
+  `DeprecationWarning`).
 - `tilebox-workflows`: `ExecutionContext.current_task` is deprecated in favor of `context.display` and
   `context.job_id`.
 - `tilebox-workflows`: `ExecutionContext.job_cache` and legacy `JobCache` classes (`ObstoreCache`, `InMemoryCache`,
@@ -817,8 +811,9 @@ the first client that does not cache data (since it's already on the local file 
 - Released under the [MIT](https://opensource.org/license/mit) license.
 - Released packages: `tilebox-datasets`, `tilebox-workflows`, `tilebox-storage`, `tilebox-grpc`
 
-[Unreleased]: https://github.com/tilebox/tilebox-python/compare/v0.69.0...HEAD
-[0.69.0]: https://github.com/tilebox/tilebox-python/compare/v0.68.0...v0.69.0 
+[Unreleased]: https://github.com/tilebox/tilebox-python/compare/v0.70.0...HEAD
+[0.70.0]: https://github.com/tilebox/tilebox-python/compare/v0.69.0...v0.70.0
+[0.69.0]: https://github.com/tilebox/tilebox-python/compare/v0.68.0...v0.69.0
 [0.68.0]: https://github.com/tilebox/tilebox-python/compare/v0.67.0...v0.68.0
 [0.67.0]: https://github.com/tilebox/tilebox-python/compare/v0.66.0...v0.67.0
 [0.65.0]: https://github.com/tilebox/tilebox-python/compare/v0.64.0...v0.65.0

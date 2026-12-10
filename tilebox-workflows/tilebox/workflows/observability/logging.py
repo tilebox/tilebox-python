@@ -15,15 +15,14 @@ from typing import Any, ClassVar, TextIO
 from uuid import UUID, uuid4
 
 import msgspec
-from opentelemetry._logs import LogRecord, get_logger_provider
-from opentelemetry._logs import get_logger as get_otel_logger
-from opentelemetry.exporter.otlp.proto.http._log_exporter import (
+from opentelemetry.exporter.otlp.proto.http.log_exporter import (
     DEFAULT_LOGS_EXPORT_PATH,
     OTLPLogExporter,
 )
-from opentelemetry.instrumentation.log_utils import std_to_otel
-from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+from opentelemetry.logs import LogRecord, SeverityNumber, get_logger_provider
+from opentelemetry.logs import get_logger as get_otel_logger
+from opentelemetry.sdk.logs import LoggerProvider
+from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.resources import (
     HOST_ARCH,
     HOST_NAME,
@@ -44,6 +43,7 @@ from tilebox.workflows.observability._logging import (
 )
 from tilebox.workflows.observability._logging import (
     _record_attributes,
+    _std_to_otel_severity,
     internal_logger,
     root_logger,
     task_logger,
@@ -121,7 +121,7 @@ class OTELLoggingHandler(logging.Handler):
             get_otel_logger(record.name, logger_provider=self._logger_provider).emit(
                 LogRecord(
                     timestamp=int(record.created * 1e9),
-                    severity_number=std_to_otel(record.levelno),
+                    severity_number=SeverityNumber(_std_to_otel_severity(record.levelno)),
                     severity_text={"WARNING": "WARN", "CRITICAL": "FATAL"}.get(record.levelname, record.levelname),
                     body=self.format(record) if self.formatter else record.getMessage(),
                     attributes=self._get_attributes(record),
