@@ -136,7 +136,7 @@ class Client:
 
         return JobClient(self._job_service, self._telemetry_service, self._tracer, self._workflow_service)
 
-    def runner(
+    def runner(  # noqa: PLR0913
         self,
         cluster: ClusterSlugLike | None = None,
         tasks: list[type[Task]] | None = None,
@@ -144,6 +144,7 @@ class Client:
         context: type[RunnerContext] | None = None,
         *,
         caches: Mapping[str, CacheLike] | None = None,
+        load_cluster_environment: bool = True,
     ) -> TaskRunner:
         """Initialize a task runner.
 
@@ -154,21 +155,43 @@ class Client:
                 ``Cache(...)``). Passing a legacy ``JobCache`` instance is deprecated.
             context: The type of the runner context to use. Defaults to RunnerContext.
             caches: Named job cache configurations. Mutually exclusive with ``cache``.
+            load_cluster_environment: Whether to load the cluster's managed environment variables and secrets into
+                ``os.environ`` during custom ``RunnerContext`` initialization, ``run_all()``, and ``run_forever()``.
+                Defaults to ``True``.
 
         Returns:
             A task runner.
         """
-        return self._build_runner(Runner(tasks=tasks, cache=cache, caches=caches, context=context), cluster)
+        return self._build_runner(
+            Runner(tasks=tasks, cache=cache, caches=caches, context=context),
+            cluster,
+            load_cluster_environment=load_cluster_environment,
+        )
 
-    def _build_runner(self, runner: Runner, cluster: ClusterSlugLike | None) -> TaskRunner:
+    def _build_runner(
+        self,
+        runner: Runner,
+        cluster: ClusterSlugLike | None,
+        *,
+        load_cluster_environment: bool = True,
+    ) -> TaskRunner:
         # Stage 3: direct runners have no initialization RPC. Configure API + stdout
         # logging here, before API calls or the lease-renewal process are started.
         initialize_logging(**self._auth, service=self._name)
 
-        found_cluster = self.clusters().find(to_cluster_slug(cluster or ""))
+        cluster_slug = to_cluster_slug(cluster or "")
+        if load_cluster_environment:
+            cluster_environment = self.clusters()._runner_environment(cluster_slug)  # noqa: SLF001
+            found_cluster = cluster_environment.cluster
+        else:
+            cluster_environment = None
+            found_cluster = self.clusters().find(cluster_slug)
 
-        runner_context_type = runner.context or RunnerContext
-        runner_context = runner_context_type(self._tracer)
+        if runner.context is not None and cluster_environment is not None:
+            with cluster_environment.apply(self._runner_logger):
+                runner_context = runner.context(self._tracer)
+        else:
+            runner_context = (runner.context or RunnerContext)(self._tracer)
 
         return TaskRunner(
             TaskService(self._task_service),
@@ -180,6 +203,7 @@ class Client:
             clients=self._task_clients(),
             task_logger=self._task_logger,
             runner_logger=self._runner_logger,
+            cluster_environment=cluster_environment,
         )
 
     def clusters(self) -> ClusterClient:

@@ -82,12 +82,21 @@ class Runner:
     def tasks_by_identifier(self) -> dict[UnboundTaskIdentifier, type[Task]]:
         return self._tasks_by_identifier
 
-    def connect_to(self, client: "Client", cluster: "ClusterSlugLike | None" = None) -> "TaskRunner":
+    def connect_to(
+        self,
+        client: "Client",
+        cluster: "ClusterSlugLike | None" = None,
+        *,
+        load_cluster_environment: bool = True,
+    ) -> "TaskRunner":
         """Create a task runner connected to a Tilebox workflows client.
 
         Args:
             client: The Tilebox workflows client to connect to.
             cluster: The cluster to run tasks on. If not provided, the default cluster will be used.
+            load_cluster_environment: Whether to load the cluster's managed environment variables and secrets into
+                ``os.environ`` during custom ``RunnerContext`` initialization, ``run_all()``, and ``run_forever()``.
+                Defaults to ``True``.
 
         Returns:
             A task runner connected to the client's API services.
@@ -95,4 +104,4 @@ class Runner:
         # Each connection may independently register additional tasks.
         runner = copy(self)
         runner._tasks_by_identifier = self._tasks_by_identifier.copy()  # noqa: SLF001
-        return client._build_runner(runner, cluster)  # noqa: SLF001
+        return client._build_runner(runner, cluster, load_cluster_environment=load_cluster_environment)  # noqa: SLF001
