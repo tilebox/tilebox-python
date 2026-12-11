@@ -1,5 +1,6 @@
 """STAC asset URI parsers and obstore store factories."""
 
+import os
 import re
 from functools import partial
 from pathlib import Path
@@ -93,17 +94,26 @@ def _unsupported_tbx_store(_spec: StoreSpec) -> "ObjectStore":
     raise ValueError("Tilebox storage locations require a storage client")
 
 
+_LOCAL_FILE_URI_RE = re.compile(r"(?i:file://(?:localhost)?)(/[^\r\n\t?#]*)")
+_WINDOWS_DRIVE_RE = re.compile(r"^/([A-Za-z]:)")
+
+
 def _file(href: str, _storage: "StorageScheme | None") -> tuple[StoreSpec, str]:
+    # Switch to Path.from_uri() once we require Python >= 3.13.
     if href[:5].lower() == "file:":
-        if href[:7].lower() != "file://" or any(ch in href for ch in ("?", "#", "\r", "\n", "\t")):
-            raise ValueError("expected a local file URI without query, fragment, or control characters")
-        authority, slash, raw_path = href[7:].partition("/")
-        if authority not in {"", "localhost"} or not slash:
-            raise ValueError("expected a local file URI without a remote host")
-        path = Path(unquote("/" + raw_path)).absolute()
+        match = _LOCAL_FILE_URI_RE.fullmatch(href)
+        if match is None:
+            raise ValueError(
+                "expected a local file:// URI without a remote host, query, fragment, or control characters"
+            )
+        local_path = unquote(match.group(1))
+        if os.name == "nt":
+            # RFC 8089 Windows URIs look like file:///C:/path, leaving a leading slash before the drive letter.
+            local_path = _WINDOWS_DRIVE_RE.sub(r"\1", local_path)
     else:
-        path = Path(href).absolute()
-    return StoreSpec("file", path.anchor), str(path.relative_to(path.anchor))
+        local_path = href
+    path = Path(local_path).absolute()
+    return StoreSpec("file", path.anchor), path.relative_to(path.anchor).as_posix()
 
 
 def _s3(href: str, storage: "StorageScheme | None") -> tuple[StoreSpec, str]:

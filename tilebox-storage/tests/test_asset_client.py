@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from threading import Thread
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, assert_type
@@ -675,3 +675,35 @@ async def test_async_deprecated_asset_shortcuts_warn_and_preserve_signature(tmp_
     ):
         assert await client.open_geotiff(asset, prefetch=1024) is opened
     assert open_mock.call_args.kwargs["prefetch"] == 1024
+
+
+@pytest.mark.parametrize(
+    ("href", "expected_root", "expected_path"),
+    [
+        ("file:///C:/Users/runner/AppData/Local/Temp/first", "C:\\", "Users/runner/AppData/Local/Temp/first"),
+        ("file://localhost/C:/Users/foo%20bar/scene.tif", "C:\\", "Users/foo bar/scene.tif"),
+        (r"C:\Users\runner\scene.tif", "C:\\", "Users/runner/scene.tif"),
+    ],
+)
+def test_windows_file_uris_resolve_to_drive_anchor_and_posix_path(
+    href: str, expected_root: str, expected_path: str
+) -> None:
+    from tilebox.storage.assets import stores as asset_stores  # noqa: PLC0415
+    from tilebox.storage.assets.registry import Registry  # noqa: PLC0415
+
+    class _FakeWindowsPath(PureWindowsPath):
+        def absolute(self) -> "_FakeWindowsPath":
+            # Mimic Windows Path.absolute(): drive-less rooted paths like /C:/... resolve onto the CWD drive.
+            if not self.drive and self.root == "\\":
+                return _FakeWindowsPath("D:" + str(self))
+            return self
+
+    with (
+        patch.object(asset_stores.os, "name", "nt"),
+        patch.object(asset_stores, "Path", _FakeWindowsPath),
+    ):
+        spec, object_path, _, _ = Registry.default().resolve(AssetLocation(href))
+
+    assert spec.backend == "file"
+    assert spec.root == expected_root
+    assert object_path == expected_path
