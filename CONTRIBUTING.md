@@ -4,13 +4,8 @@ Welcome! We're excited that you're interested in contributing to Tilebox Python.
 
 ## Module and package structure
 
-This repository contains multiple python packages. We use python [namespace packages](https://packaging.python.org/en/latest/guides/packaging-namespace-packages/) to
-organize our code into multiple packages that then share the common `tilebox` python module name.
-
-`tilebox-core` owns the public `tilebox.query` and `tilebox.errors` APIs and the private
-`_tilebox` infrastructure namespace. Datasets, workflows, and storage depend on core;
-scientific dependencies stay in datasets. Core and workflows have no runtime dependency
-on datasets. Their cross-SDK tests run in the all-packages workspace environment.
+The datasets, workflows, and storage SDKs are separate Python packages under the `tilebox` namespace.
+Code shared by the SDKs lives in `tilebox-core`.
 
 ## Required tooling
 
@@ -63,21 +58,14 @@ uv add --package tilebox-datasets "numpy>=2"
 - [ty](github.com/astral-sh/ty) for type checking
 - [prek](https://prek.j178.dev/) for running all of the above automatically on each git commit
 
-## Protobuf usage
+## Updating protobuf files
 
-We use [protobuf](https://protobuf.dev/) for defining our API contracts. The protobuf files are generated from the messages
-defined in [Tilebox API](https://buf.build/tilebox/api). `buf.gen.yaml` defines schema inputs, import mappings, and pinned native Python plugins.
-
-### Updating protobuf files
+Make schema changes in the Tilebox API repository. Once the [updated API is published](https://buf.build/tilebox/api),
+regenerate the Python files rather than editing them by hand:
 
 ```bash
 ./tools/generate-protobuf.sh
 ```
-
-The script generates into a temporary directory, strips trailing whitespace with Ruff, and replaces the generated
-modules in each package. API types live in `tilebox.datasets.v1`, `tilebox.datasets.stac.v1`, and `tilebox.workflows.v1`;
-shared generated types live in `_tilebox.proto.tilebox.v1`. Workflows bundles its API telemetry types privately under
-`tilebox.workflows._otel`. The OpenTelemetry SDK and exporters continue to use their own generated types.
 
 ## Releasing and deploying a new version
 

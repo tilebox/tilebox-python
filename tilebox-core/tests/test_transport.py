@@ -1,5 +1,6 @@
 """Exercise native generated clients against a real local HTTP endpoint and binary recordings."""
 
+import asyncio
 import base64
 import gzip
 import json
@@ -71,6 +72,21 @@ def endpoint() -> Iterator[Endpoint]:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_shared_async_pool_keeps_auth_per_client_across_event_loops(endpoint: Endpoint) -> None:
+    address, calls = endpoint
+
+    async def request(token: str | None) -> None:
+        client = AsyncDatasetsClient(url=address, token=token, transport="http1")
+        await client.datasets()
+
+    asyncio.run(request("first"))
+    asyncio.run(request(""))
+    assert [{k.lower(): v for k, v in headers.items()}.get("authorization") for _, headers, _ in calls] == [
+        "Bearer first",
+        None,
+    ]
 
 
 def test_native_http_metadata_record_and_replay(endpoint: Endpoint, tmp_path: Path) -> None:
@@ -169,14 +185,12 @@ def test_public_route_errors_and_recorded_status(endpoint: Endpoint, tmp_path: P
 async def test_public_clients_force_http1(endpoint: Endpoint) -> None:
     """The user-facing proxy fallback must reach the HTTP/1-only endpoint in both clients."""
     address, calls = endpoint
-    with (
-        DatasetsClient(url=f"{address}/public", transport="http1") as client,
-        pytest.raises(AuthenticationError, match="ListDatasets is only available"),
-    ):
+    client = DatasetsClient(url=f"{address}/public", transport="http1")
+    with pytest.raises(AuthenticationError, match="ListDatasets is only available"):
         client.datasets()
-    async with AsyncDatasetsClient(url=f"{address}/public", transport="http1") as async_client:
-        with pytest.raises(AuthenticationError, match="ListDatasets is only available"):
-            await async_client.datasets()
+    async_client = AsyncDatasetsClient(url=f"{address}/public", transport="http1")
+    with pytest.raises(AuthenticationError, match="ListDatasets is only available"):
+        await async_client.datasets()
     assert len(calls) == 2
 
 

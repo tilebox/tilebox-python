@@ -81,6 +81,39 @@ def encode_json_fields(value: DataclassInstance, included_fields: list[Any]) -> 
     return _encode(prepared, value)
 
 
+_SIMPLE_JSON_TYPES = (str, bool, int, float, NoneType, bytes)
+
+
+def encode_json_value(value: Any) -> bytes:
+    """Encode an arbitrary runtime value to JSON using the shared workflow codec registry."""
+    return _encode(_prepare_encode_value(value), value)
+
+
+def _prepare_encode_value(value: Any) -> Any:  # noqa: PLR0911
+    if type(value) in _SIMPLE_JSON_TYPES:
+        return value
+    codec = registry.find(type(value))
+    if codec is not None:
+        return codec.encode(value)
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            field.name: _prepare_encode_value(getattr(value, field.name))
+            for field in fields(value)
+            if not field.metadata.get("skip_serialization", False)
+        }
+    if isinstance(value, dict):
+        return {key: _prepare_encode_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_prepare_encode_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_prepare_encode_value(item) for item in value)
+    if isinstance(value, set | frozenset):
+        return [_prepare_encode_value(item) for item in value]
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return value
+
+
 def _encode(prepared: Any, original: Any) -> bytes:
     try:
         return _JSON_ENCODER.encode(prepared)

@@ -11,7 +11,6 @@ from tilebox.workflows.data import (
     CronTrigger,
     SingleTaskSubmission,
     StorageEventTrigger,
-    StorageLocation,
 )
 from tilebox.workflows.task import _task_meta
 from tilebox.workflows.v1.automation_connect import AutomationServiceClientSync
@@ -99,7 +98,7 @@ class AutomationClient:
         self,
         name: str,
         task: StorageEventTask,
-        triggers: list[tuple[StorageLocation, str]] | tuple[StorageLocation, str],
+        triggers: list[tuple[str, str]] | tuple[str, str],
         cluster: ClusterSlugLike | None = None,
         max_retries: int = 0,
         *,
@@ -110,7 +109,7 @@ class AutomationClient:
         Args:
             name: The name of the automation to create.
             task: The task to run.
-            triggers: Tuples of storage location and glob pattern to trigger the task.
+            triggers: Tuples of storage location slug and glob pattern to trigger the task.
             cluster: The cluster to run the task on. If not provided, the default cluster will be used.
             max_retries: The maximum number of retries for the task in case of failure. Defaults to 0.
             workflow: Workflow reference or object to scope the prototype to. Omission leaves it unscoped.
@@ -137,7 +136,8 @@ class AutomationClient:
                 max_retries=max_retries,
             ),
             storage_event_triggers=[
-                StorageEventTrigger(id=UUID(int=0), storage_location=sl, glob_pattern=g) for sl, g in triggers
+                StorageEventTrigger(id=UUID(int=0), storage_location_slug=slug, glob_pattern=pattern)
+                for slug, pattern in triggers
             ],
             cron_triggers=[],
         )

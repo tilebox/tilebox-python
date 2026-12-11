@@ -8,7 +8,7 @@ from protobuf.wkt.google.protobuf.empty_pb import Empty
 from tests.tasks_data import alphanumerical_text, cron_triggers, storage_event_triggers, task_identifiers
 
 from _tilebox.errors import NotFoundError
-from _tilebox.proto.tilebox.v1.id_pb import ID
+from _tilebox.tilebox.v1.id_pb import ID
 from tilebox.datasets.uuid import uuid_message_to_uuid
 from tilebox.workflows.automations import CronTask, StorageEventTask
 from tilebox.workflows.automations.client import AutomationClient
@@ -16,8 +16,6 @@ from tilebox.workflows.data import (
     AutomationPrototype,
     CronTrigger,
     StorageEventTrigger,
-    StorageLocation,
-    StorageType,
     TaskIdentifier,
     Workflow,
     uuid_to_uuid_message,
@@ -108,10 +106,13 @@ def test_automation_scope_survives_creation_and_reads(kind: str, selection: str)
     if kind == "cron":
         created = client.create_cron_automation("Scheduled", ScheduledTask(), "0 * * * *", workflow=selected)
     else:
-        storage = StorageLocation(uuid4(), "test-bucket", StorageType.AWS_S3)
         created = client.create_storage_event_automation(
-            "Storage", StorageTask(), (storage, "*.tif"), workflow=selected
+            "Storage", StorageTask(), ("test-bucket", "*.tif"), workflow=selected
         )
+        trigger = mock_service.automations[created.id].storage_event_triggers[0]
+        assert trigger.storage_location is not None
+        assert trigger.storage_location.slug == created.storage_event_triggers[0].storage_location_slug == "test-bucket"
+        assert trigger.glob_pattern == "*.tif"
     expected = workflow.id if selected is not None else None
     assert created.prototype.identifier.workflow_id == expected
     assert client.find(created.id).prototype.identifier.workflow_id == expected
@@ -186,7 +187,7 @@ class AutomationCRUDOperations(RuleBasedStateMachine):
         storage_event_triggers: list[StorageEventTrigger],
     ) -> AutomationPrototype:
         self.count_automations += 1
-        triggers = [(t.storage_location, t.glob_pattern) for t in storage_event_triggers]
+        triggers = [(t.storage_location_slug, t.glob_pattern) for t in storage_event_triggers]
 
         class TestStorageEventTask(StorageEventTask):
             some_arg: str

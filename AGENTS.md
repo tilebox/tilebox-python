@@ -91,7 +91,8 @@ Generated files live under paths such as:
 
 - `tilebox-datasets/tilebox/datasets/v1/*_pb.py`
 - `tilebox-datasets/tilebox/datasets/stac/v1/*_pb.py`
-- `tilebox-core/_tilebox/proto/tilebox/v1/*_pb.py`
+- `tilebox-core/_tilebox/tilebox/v1/*_pb.py`
+- `tilebox-storage/tilebox/storage/proto/workflows/v1/*_pb.py` and `*_connect.py`
 - `tilebox-workflows/tilebox/workflows/v1/*_pb.py`
 - `tilebox-workflows/tilebox/workflows/_otel/opentelemetry/proto/**`
 

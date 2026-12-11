@@ -1,16 +1,20 @@
 import logging
 import os
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Self, TypedDict
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from connectrpc.interceptor import InterceptorSync
+from connectrpc.interceptor import InterceptorSync, MetadataInterceptor, UnaryInterceptor
 
 from _tilebox.client import Connection, Transport
+from tilebox.datasets import Client as DatasetsClient
+from tilebox.datasets.aio import Client as AsyncDatasetsClient
+from tilebox.storage import Client as StorageClient
+from tilebox.storage.aio import Client as AsyncStorageClient
 from tilebox.workflows.automations.client import AutomationClient
-from tilebox.workflows.cache import JobCache, NoCache
+from tilebox.workflows.cache import CacheLike, JobCache
 from tilebox.workflows.clusters.client import ClusterClient, ClusterSlugLike, to_cluster_slug
 from tilebox.workflows.data import (
     RunnerContext,
@@ -21,14 +25,12 @@ from tilebox.workflows.observability.logging import (
     initialize_logging,
 )
 from tilebox.workflows.observability.tracing import WorkflowTracer
-from tilebox.workflows.runner.executor import LazyStorageLocations
+from tilebox.workflows.runner.runner import Runner
 from tilebox.workflows.runner.task_runner import TaskRunner, _LeaseRenewer
 from tilebox.workflows.runner.task_service import TaskService
-from tilebox.workflows.storage_locations.client import StorageLocationClient
-from tilebox.workflows.task import Task
+from tilebox.workflows.task import AsyncClients, Task, _TaskClients
 from tilebox.workflows.v1.automation_connect import AutomationServiceClientSync
 from tilebox.workflows.v1.job_connect import JobServiceClientSync
-from tilebox.workflows.v1.storage_location_connect import StorageLocationServiceClientSync
 from tilebox.workflows.v1.task_connect import TaskServiceClientSync
 from tilebox.workflows.v1.telemetry_connect import TelemetryQueryServiceClientSync
 from tilebox.workflows.v1.workflows_connect import WorkflowsServiceClientSync
@@ -70,13 +72,13 @@ class Client:
             url = os.environ.get("TILEBOX_API_URL") or "https://api.tilebox.com"
         token = _token_from_env(url, token)
         self._auth: _ClientAuth = {"token": token, "url": url}
+        self._interceptors = tuple(interceptors)
         self._connection = Connection(url, token, transport=transport, interceptors=interceptors)
         self._job_service = self._connection.client(JobServiceClientSync)
         self._telemetry_service = self._connection.client(TelemetryQueryServiceClientSync)
         self._cluster_service = self._connection.client(WorkflowsServiceClientSync)
         self._workflow_service = self._cluster_service
         self._automation_service = self._connection.client(AutomationServiceClientSync)
-        self._storage_location_service = self._connection.client(StorageLocationServiceClientSync)
         self._task_service = self._connection.client(TaskServiceClientSync)
 
         self._client_id = client_id or uuid4()
@@ -84,6 +86,23 @@ class Client:
         self._task_logger = StructuredLogger(task_logger)
         self._runner_logger = StructuredLogger(internal_logger)
         self._tracer = WorkflowTracer(service=name, url=url, token=token)
+
+    def _task_clients(self) -> _TaskClients:
+        # An explicit empty token preserves an anonymous runner if the environment has changed.
+        auth: _ClientAuth = {"url": self._auth["url"], "token": self._auth["token"] or ""}
+        transport = self._connection.transport
+        async_interceptors = tuple(
+            i for i in self._interceptors if isinstance(i, (UnaryInterceptor, MetadataInterceptor))
+        )
+        return _TaskClients(
+            datasets=DatasetsClient(**auth, transport=transport, interceptors=self._interceptors),
+            storage=StorageClient(**auth, transport=transport, interceptors=self._interceptors),
+            jobs=self.jobs(),
+            aio=AsyncClients(
+                datasets=AsyncDatasetsClient(**auth, transport=transport, interceptors=async_interceptors),
+                storage=AsyncStorageClient(**auth, transport=transport, interceptors=async_interceptors),
+            ),
+        )
 
     def close(self) -> None:
         """Close the API connection and flush this client's tracing exporter."""
@@ -121,47 +140,47 @@ class Client:
         self,
         cluster: ClusterSlugLike | None = None,
         tasks: list[type[Task]] | None = None,
-        cache: JobCache | None = None,
+        cache: CacheLike | JobCache | None = None,
         context: type[RunnerContext] | None = None,
+        *,
+        caches: Mapping[str, CacheLike] | None = None,
     ) -> TaskRunner:
         """Initialize a task runner.
 
         Args:
             cluster: The cluster to run tasks on. If not provided, the default cluster will be used.
             tasks: A list of task the runner is able to execute.
-            cache: The cache to share between tasks.
+            cache: Default job cache configuration (a storage location slug, UUID, local ``Path``, obstore store, or
+                ``Cache(...)``). Passing a legacy ``JobCache`` instance is deprecated.
             context: The type of the runner context to use. Defaults to RunnerContext.
+            caches: Named job cache configurations. Mutually exclusive with ``cache``.
 
         Returns:
             A task runner.
         """
+        return self._build_runner(Runner(tasks=tasks, cache=cache, caches=caches, context=context), cluster)
+
+    def _build_runner(self, runner: Runner, cluster: ClusterSlugLike | None) -> TaskRunner:
         # Stage 3: direct runners have no initialization RPC. Configure API + stdout
         # logging here, before API calls or the lease-renewal process are started.
         initialize_logging(**self._auth, service=self._name)
-        if cache is None:
-            cache = NoCache()  # a no-op cache that will raise an error if it's used
 
         found_cluster = self.clusters().find(to_cluster_slug(cluster or ""))
 
-        runner_context_type = context or RunnerContext
+        runner_context_type = runner.context or RunnerContext
         runner_context = runner_context_type(self._tracer)
-        runner_context.storage_locations = LazyStorageLocations(self, runner_context)
 
-        task_runner = TaskRunner(
+        return TaskRunner(
             TaskService(self._task_service),
             found_cluster.slug,
-            cache,
+            runner,
             self._tracer,
             _LeaseRenewer(**self._auth, transport=self._connection.transport),
             runner_context,
+            clients=self._task_clients(),
             task_logger=self._task_logger,
             runner_logger=self._runner_logger,
         )
-
-        for task in tasks or []:
-            task_runner.register(task)
-
-        return task_runner
 
     def clusters(self) -> ClusterClient:
         """
@@ -190,19 +209,15 @@ class Client:
         """
         return AutomationClient(self._automation_service, self._workflow_service)
 
-    def storage_locations(self) -> StorageLocationClient:
-        """Get a client for storage locations."""
-        return StorageLocationClient(self._storage_location_service)
-
 
 def _token_from_env(url: str, token: str | None) -> str | None:
     if token is None:  # if no token is provided, try to get it from the environment
         token = os.environ.get("TILEBOX_API_KEY", None)
 
-    if token is None and urlsplit(url if "://" in url else f"https://{url}").hostname == "api.tilebox.com":
+    if not token and urlsplit(url if "://" in url else f"https://{url}").hostname == "api.tilebox.com":
         raise ValueError(
             "No API key provided and no TILEBOX_API_KEY environment variable set. Please specify an API key using "
             "the token argument. For example: `Client(token='YOUR_TILEBOX_API_KEY')`"
         )
 
-    return token
+    return token or None

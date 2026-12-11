@@ -7,7 +7,7 @@ from urllib.parse import parse_qsl
 
 from tenacity import RetryError, retry, retry_if_exception_type, retry_if_result, stop_after_attempt, wait_exponential
 
-from tilebox.storage._registry import StoreSpec
+from tilebox.storage.assets.registry import StoreSpec
 
 if TYPE_CHECKING:
     from obstore.store import AzureSASToken

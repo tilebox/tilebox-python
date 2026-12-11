@@ -19,7 +19,6 @@ from tenacity.stop import stop_base
 
 from _tilebox.client import Connection, Transport
 from _tilebox.errors import InternalServerError
-from tilebox.workflows.cache import JobCache
 from tilebox.workflows.data import ComputedTask, FailedTask, Idling, NextTaskToRun, Task, TaskLease
 from tilebox.workflows.observability._logging import StructuredLogger, logger
 from tilebox.workflows.observability.logging import initialize_logging
@@ -27,7 +26,7 @@ from tilebox.workflows.observability.tracing import WorkflowTracer
 from tilebox.workflows.runner.executor import ExecutionContext, TaskExecutor
 from tilebox.workflows.runner.runner import Runner
 from tilebox.workflows.runner.task_service import TaskService
-from tilebox.workflows.task import RunnerContext
+from tilebox.workflows.task import RunnerContext, _TaskClients
 from tilebox.workflows.task import Task as TaskInstance
 
 __all__ = ["ExecutionContext", "PollingTaskRunner", "TaskRunner"]
@@ -412,21 +411,23 @@ class TaskRunner:
         self,
         service: TaskService,
         cluster: str,
-        cache: JobCache,
+        runner: Runner,
         tracer: WorkflowTracer,
         lease_renewer: _LeaseRenewer,
         context: RunnerContext,
         task_logger: StructuredLogger,
         runner_logger: StructuredLogger,
+        clients: _TaskClients,
     ) -> None:
-        self._runner = Runner(cache=cache)
+        self._runner = runner
         self._executor = TaskExecutor(
-            self._runner,
-            cache,
+            runner,
+            runner._legacy_cache,  # noqa: SLF001
             tracer,
             task_logger,
             context,
             cluster,
+            clients,
         )
         self._polling_runner = PollingTaskRunner(
             service,

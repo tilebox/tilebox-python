@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from protobuf import Oneof
 from tests.log_values import string_value
 
@@ -40,7 +40,6 @@ def test_worker_initialization_fallback_is_idempotent() -> None:
         api_connection=worker_pb.TileboxAPIConnection(url="https://legacy.example", token="legacy-key")  # noqa: S106
     )
     with (
-        patch("tilebox.workflows.client.Connection"),
         patch("tilebox.workflows.client.WorkflowTracer"),
         patch.object(observability, "_otel_log_exporter", return_value=SimpleLogRecordProcessor(exporter)) as factory,
     ):
@@ -62,7 +61,6 @@ def test_direct_runner_initializes_on_connect_not_client_creation(
     elif console == "disabled":
         observability.disable_console_logging()
     with (
-        patch("tilebox.workflows.client.Connection"),
         patch("tilebox.workflows.client.WorkflowTracer"),
         patch("tilebox.workflows.client.TaskRunner"),
         patch("tilebox.workflows.client._LeaseRenewer"),
@@ -101,7 +99,7 @@ def test_api_flush_and_process_exit(mode: str) -> None:
 import sys
 import threading
 from unittest.mock import patch
-from opentelemetry.sdk._logs.export import BatchLogRecordProcessor, InMemoryLogRecordExporter
+from opentelemetry.sdk.logs.export import BatchLogRecordProcessor, InMemoryLogRecordExporter
 from tilebox.workflows.observability import logging as logs
 
 mode = sys.argv[1]
@@ -317,9 +315,9 @@ def test_bootstrap_before_import(tmp_path: Path, level: str) -> None:
             """
 import asyncio
 from unittest.mock import MagicMock, patch
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
+from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter
 exporter = InMemoryLogRecordExporter()
-with patch('opentelemetry.exporter.otlp.proto.http._log_exporter.OTLPLogExporter', return_value=exporter) as factory:
+with patch('opentelemetry.exporter.otlp.proto.http.log_exporter.OTLPLogExporter', return_value=exporter) as factory:
     from tilebox.workflows.runner import __main__ as m
     from tilebox.workflows.observability import logging as logs
     from tilebox.workflows.observability._log_stream import managed_log_queue

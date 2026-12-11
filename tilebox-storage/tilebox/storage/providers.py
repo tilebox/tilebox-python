@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from base64 import b64encode
 from dataclasses import dataclass
 from platform import python_version
@@ -15,7 +13,7 @@ class StorageURLs:
     quicklook: str | None
 
 
-async def login(storage_provider: str, auth: tuple[str, str]) -> HTTPTransport:
+async def login(storage_provider: str, auth: tuple[str, str]) -> "HTTPTransport":
     match storage_provider:
         case "ASF":
             return await _asf_login(auth)
@@ -27,7 +25,7 @@ async def login(storage_provider: str, auth: tuple[str, str]) -> HTTPTransport:
 _ASF_URL = "https://datapool.asf.alaska.edu"
 
 
-async def _asf_login(auth: tuple[str, str]) -> HTTPTransport:
+async def _asf_login(auth: tuple[str, str]) -> "HTTPTransport":
     """
     Create an authenticated HTTP transport for downloading data from the ASF server.
 

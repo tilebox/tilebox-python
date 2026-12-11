@@ -9,11 +9,43 @@ if TYPE_CHECKING:
         UmbraStorageClient,
         USGSLandsatStorageClient,
     )
+    from tilebox.storage.data import (
+        AWSS3BucketReference,
+        AzureBlobReference,
+        GCSBucketReference,
+        LocalReference,
+        R2BucketReference,
+        S3CompatibleBucketReference,
+        StorageLocation,
+        StorageLocationReference,
+        StorageSubscriptionEvent,
+        TigrisBucketReference,
+        TriggeredJob,
+    )
+    from tilebox.storage.events import StorageEventType
+    from tilebox.storage.objects import AssetAccessPolicy, ResolvedAsset
+    from tilebox.storage.sync import AssetClient, Client
 
 __all__ = [
     "ASFStorageClient",
+    "AWSS3BucketReference",
+    "AssetAccessPolicy",
+    "AssetClient",
+    "AzureBlobReference",
+    "Client",
     "CopernicusStorageClient",
+    "GCSBucketReference",
     "LocalFileSystemStorageClient",
+    "LocalReference",
+    "R2BucketReference",
+    "ResolvedAsset",
+    "S3CompatibleBucketReference",
+    "StorageEventType",
+    "StorageLocation",
+    "StorageLocationReference",
+    "StorageSubscriptionEvent",
+    "TigrisBucketReference",
+    "TriggeredJob",
     "USGSLandsatStorageClient",
     "UmbraStorageClient",
 ]
@@ -23,7 +55,30 @@ def __getattr__(name: str) -> Any:
     if name not in __all__:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None
 
-    storage_client = getattr(import_module("tilebox.storage._sync"), name)
+    match name:
+        case "AssetClient" | "Client":
+            module = "tilebox.storage.sync"
+        case "AssetAccessPolicy" | "ResolvedAsset":
+            module = "tilebox.storage.objects"
+        case "StorageEventType":
+            module = "tilebox.storage.events"
+        case (
+            "AWSS3BucketReference"
+            | "AzureBlobReference"
+            | "GCSBucketReference"
+            | "LocalReference"
+            | "R2BucketReference"
+            | "S3CompatibleBucketReference"
+            | "StorageLocation"
+            | "StorageLocationReference"
+            | "StorageSubscriptionEvent"
+            | "TigrisBucketReference"
+            | "TriggeredJob"
+        ):
+            module = "tilebox.storage.data"
+        case _:
+            module = "tilebox.storage._sync"
+    storage_client = getattr(import_module(module), name)
     # Cache the resolved export so subsequent access uses normal module lookup instead of calling __getattr__ again.
     globals()[name] = storage_client
     return storage_client

@@ -14,8 +14,8 @@ from unittest.mock import MagicMock, patch
 import msgspec
 import pytest
 from affine import Affine
-from opentelemetry._logs import SeverityNumber
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+from opentelemetry.logs import SeverityNumber
+from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.trace import Span, TracerProvider
 from protobuf import Oneof
 from tests.log_values import string_value

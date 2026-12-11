@@ -21,8 +21,8 @@ classifiers = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "tilebox-core>=0.68.0",
-    "tilebox-datasets>=0.68.0",
+    "tilebox-core>=0.69.0.post1.dev0",
+    "tilebox-datasets>=0.69.0.post1.dev0",
     "pyqwest>=0.12.0",
     "tenacity>=8",
     "aiofile>=3.8",
@@ -49,6 +49,9 @@ packages = ["tilebox"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["tilebox"]
+
+[tool.coverage.run]
+omit = ["tilebox/storage/proto/*"]
 
 [tool.pytest.ini_options]
 minversion = "6.0"

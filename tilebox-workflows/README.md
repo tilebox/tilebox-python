@@ -110,6 +110,42 @@ IDs first; other metadata does not affect ordering.
 supported. Existing workflows still expose their alias policy. A `None` policy in a response means the server did not
 report that field, rather than reporting `False`.
 
+## Job caches
+
+Configure job-scoped caches on `Runner` or `client.runner()` by passing a saved Tilebox storage location slug,
+a local `Path`, a writable `obstore` store, or `tilebox.workflows.Cache(...)` for custom prefixes or codecs:
+
+```python
+from tilebox.workflows import Cache, Runner
+
+runner = Runner(
+    tasks=[MyFirstTask],
+    caches={
+        "default": "results",
+        "scratch": Cache("scratch", prefix="tmp"),
+    },
+)
+```
+
+Inside tasks, use `context.cache` / `context.caches[name]` for synchronous access and `context.aio.cache` /
+`context.aio.caches[name]` for asynchronous access. The default `"msgspec"` codec stores raw `bytes` and
+JSON-serializable values (including dataclasses) with typed retrieval via `get(key, type=MyType)`. Use
+`context.cache.open_store()` (or `await context.aio.cache.open_store()`) for a prefix-scoped `obstore` store
+under the job's `raw/` namespace.
+
+Cache names on a runner must be distinct even when compared without case. Entry keys in a `LocalStore` follow
+the underlying filesystem's case sensitivity.
+
+`get(key)` calls the configured codec's `loads(data)`. For `get(key, type=T)`, a codec can implement
+`loads_typed(data, target_type)` to decode and validate nested types. Without that method (including with
+cloudpickle), the cache checks the decoded object with `isinstance` for ordinary classes. It does not inspect
+fields or container elements. Use `type=list` to check only the container; `type=list[Scene]` needs a typed codec.
+
+Passing `MemoryStore()` selects runner-local storage rather than using the supplied instance as a shared bucket.
+Each named cache keeps separate entry and raw stores for its 32 most recently accessed jobs. Accessing a 33rd job
+evicts both stores for the least recently used job. Reopening that job starts empty; an already-open raw handle
+continues to refer to its old store. Use a local directory or cloud storage if later tasks must recover the data.
+
 ## Concurrent worker execution
 
 A worker runtime can execute multiple tasks concurrently in one Python process. Each execution receives a newly
@@ -127,16 +163,24 @@ releases Python's GIL. CPU-bound Python code still needs multiple runtime proces
 
 ## Reading automation objects
 
-Storage-event tasks can read objects from Amazon S3, Google Cloud Storage, Azure Blob Storage, or the local filesystem:
+Configure the automation with a storage location slug and a glob pattern. The task receives the location UUID
+and the bucket-relative object key. To read the object in `execute()`:
 
 ```python
-content = self.trigger.storage.read(self.trigger.location)
+content = context.storage.read_bytes(self.trigger.storage_location_id, self.trigger.object_key)
 ```
 
-The method returns bytes. Cloud reads use the credentials configured for the runner.
+In `async def execute`, use `context.aio.storage` and `context.aio.datasets` for async I/O:
 
-On macOS, GCS or Azure CLI authentication can emit [gRPC fork diagnostics](https://github.com/grpc/grpc/issues/42293)
-even when a read succeeds. These messages alone do not indicate a failed read; do not downgrade gRPC to hide them.
+```python
+content = await context.aio.storage.read_bytes(self.trigger.storage_location_id, self.trigger.object_key)
+```
+
+`context.storage`, `context.datasets`, and `context.jobs` remain synchronous in every task.
+Use `context.jobs.submit()` to start a separate job or `context.submit_subtask()` to add work to the current job.
+The runner supplies the credentials
+and shares the clients across tasks. None of them need closing. If you use custom RPC interceptors, implement
+the async interceptor hooks as well to apply them to `context.aio` calls.
 
 ## Documentation
 

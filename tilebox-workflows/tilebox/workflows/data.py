@@ -1,13 +1,10 @@
-import os
 import re
 import warnings
-from collections.abc import Callable, Iterable, Mapping, MutableMapping
-from contextlib import closing
-from dataclasses import asdict, dataclass, field, replace
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
-from functools import lru_cache, total_ordering
-from pathlib import Path
+from functools import total_ordering
 from typing import TYPE_CHECKING, Any, Literal, Self, TypeAlias, cast
 from uuid import UUID
 
@@ -24,20 +21,19 @@ from _tilebox.uuid import must_uuid_to_uuid_message, uuid_message_to_uuid, uuid_
 from tilebox.query.id_interval import IDInterval
 from tilebox.query.pagination import Pagination
 from tilebox.query.time_interval import TimeInterval
+from tilebox.storage import StorageEventType
 from tilebox.workflows._otel.opentelemetry.proto.common.v1 import common_pb
 from tilebox.workflows._otel.opentelemetry.proto.logs.v1 import logs_pb
 from tilebox.workflows._otel.opentelemetry.proto.resource.v1 import resource_pb
 from tilebox.workflows._otel.opentelemetry.proto.trace.v1 import trace_pb
 
 if TYPE_CHECKING:
-    from obstore.store import AzureStore, GCSStore, S3Store
-
     from tilebox.workflows.observability.tracing import WorkflowTracer
 else:
     WorkflowTracer = Any
 
+from tilebox.storage.proto.workflows.v1 import storage_location_pb as storage_pb
 from tilebox.workflows.v1 import automation_pb, core_pb, job_pb, task_pb, telemetry_pb, workflows_pb
-from tilebox.workflows.v1 import storage_location_pb as storage_pb
 
 _VERSION_PATTERN = re.compile(r"^v(\d+)\.(\d+)$")  # matches a version string in the format "v3.2"
 
@@ -255,7 +251,7 @@ class JobState(Enum):
 _JOB_STATES = {state.value: state for state in JobState}
 
 # JobState.QUEUED is deprecated and has been renamed to SUBMITTED, but we keep it around for backwards compatibility
-JobState.QUEUED = JobState.SUBMITTED  # ty: ignore[unresolved-attribute]
+JobState.QUEUED = JobState.SUBMITTED  # ty: ignore[missing-attribute]
 
 
 @dataclass(order=True, frozen=True)
@@ -772,6 +768,9 @@ class ComputedTask:
         )
 
 
+_UNSET_DISPLAY: Any = object()
+
+
 @dataclass
 class FailedTask:
     task_id: UUID
@@ -796,13 +795,16 @@ class FailedTask:
         error: Exception,
         was_workflow_error: bool,
         progress_updates: list[ProgressIndicator],
+        *,
+        display: str | None = _UNSET_DISPLAY,
     ) -> "FailedTask":
+        task_display = task.display if display is _UNSET_DISPLAY else display
         # job output is limited to 1KB, so truncate the error message if necessary
-        error_message = repr(error)[: (1024 - len(task.display or "None") - 1)]
-        display = f"{task.display}" if error_message == "" else f"{task.display}\n{error_message}"
+        error_message = repr(error)[: (1024 - len(task_display or "None") - 1)]
+        formatted_display = f"{task_display}" if error_message == "" else f"{task_display}\n{error_message}"
         return cls(
             task_id=task.id,
-            display=display,
+            display=formatted_display,
             was_workflow_error=was_workflow_error,
             progress_updates=progress_updates,
         )
@@ -1084,234 +1086,10 @@ class QueryJobSpansResponse:
         )
 
 
-class StorageType(Enum):
-    GCS = storage_pb.StorageType.GCS  # Google Cloud Storage
-    AWS_S3 = storage_pb.StorageType.AWS_S3  # Amazon Web Services S3
-    LOCAL = storage_pb.StorageType.LOCAL  # Local Filesystem
-    AZURE_BLOB = storage_pb.StorageType.AZURE_BLOB  # Azure Blob Storage
-
-
-@dataclass(frozen=True)
-class AWSS3BucketReference:
-    bucket: str
-    region: str = ""
-
-    def to_message(self) -> storage_pb.StorageLocationReference:
-        return storage_pb.StorageLocationReference(
-            type=storage_pb.StorageType.AWS_S3,
-            aws_s3_bucket=storage_pb.AWSS3BucketReference(bucket=self.bucket, region=self.region),
-        )
-
-
-@dataclass(frozen=True)
-class GCSBucketReference:
-    bucket: str
-    project_id: str = ""
-    location: str = ""
-
-    def to_message(self) -> storage_pb.StorageLocationReference:
-        return storage_pb.StorageLocationReference(
-            type=storage_pb.StorageType.GCS,
-            gcs_bucket=storage_pb.GCSBucketReference(
-                bucket=self.bucket, project_id=self.project_id, location=self.location
-            ),
-        )
-
-
-@dataclass(frozen=True)
-class AzureBlobReference:
-    storage_account_resource_id: str
-    container: str
-    region: str = ""
-
-    def to_message(self) -> storage_pb.StorageLocationReference:
-        return storage_pb.StorageLocationReference(
-            type=storage_pb.StorageType.AZURE_BLOB,
-            azure_blob=storage_pb.AzureBlobReference(
-                storage_account_resource_id=self.storage_account_resource_id,
-                container=self.container,
-                region=self.region,
-            ),
-        )
-
-
-@dataclass(frozen=True)
-class LocalReference:
-    path: str
-
-    def to_message(self) -> storage_pb.StorageLocationReference:
-        return storage_pb.StorageLocationReference(
-            type=storage_pb.StorageType.LOCAL, local=storage_pb.LocalReference(path=self.path)
-        )
-
-
-StorageLocationReference: TypeAlias = AWSS3BucketReference | GCSBucketReference | AzureBlobReference | LocalReference
-
-
-@total_ordering
-@dataclass(frozen=True)
-class StorageLocation:
-    id: UUID
-    location: str
-    type: StorageType
-    runner_context: "RunnerContext | None" = None
-    name: str = field(default="", kw_only=True)
-
-    def __lt__(self, other: object) -> bool:
-        if not isinstance(other, StorageLocation):
-            return NotImplemented
-        return (self.id, self.location, self.type.value) < (other.id, other.location, other.type.value)
-
-    def __str__(self) -> str:
-        match self.type:
-            case StorageType.AWS_S3:
-                return f"s3://{self.location}"
-            case StorageType.GCS:
-                return f"gs://{self.location}"
-            case StorageType.LOCAL:
-                return self.location
-            case _:
-                return self.type.name.lower().replace("_", "-")
-
-    @classmethod
-    def from_message(cls, storage_location: storage_pb.StorageLocation) -> "StorageLocation":
-        """Convert a StorageLocation protobuf message to a StorageLocation object."""
-        reference = storage_location.reference or storage_pb.StorageLocationReference()
-        match reference.type:
-            case storage_pb.StorageType.AZURE_BLOB:
-                azure = reference.azure_blob or storage_pb.AzureBlobReference()
-                return AzureBlobStorageLocation(
-                    id=uuid_message_to_uuid(storage_location.id),
-                    name=storage_location.name,
-                    location=azure.container,
-                    type=StorageType.AZURE_BLOB,
-                    storage_account_resource_id=azure.storage_account_resource_id,
-                    region=azure.region,
-                )
-            case storage_pb.StorageType.GCS:
-                gcs = reference.gcs_bucket or storage_pb.GCSBucketReference()
-                return GCSStorageLocation(
-                    id=uuid_message_to_uuid(storage_location.id),
-                    name=storage_location.name,
-                    location=gcs.bucket,
-                    type=StorageType.GCS,
-                    project_id=gcs.project_id,
-                    bucket_location=gcs.location,
-                )
-            case storage_pb.StorageType.AWS_S3:
-                s3 = reference.aws_s3_bucket or storage_pb.AWSS3BucketReference()
-                return AWSS3StorageLocation(
-                    id=uuid_message_to_uuid(storage_location.id),
-                    name=storage_location.name,
-                    location=s3.bucket,
-                    type=StorageType.AWS_S3,
-                    region=s3.region or None,
-                )
-            case storage_pb.StorageType.LOCAL:
-                return cls(
-                    id=uuid_message_to_uuid(storage_location.id),
-                    name=storage_location.name,
-                    location=(reference.local or storage_pb.LocalReference()).path,
-                    type=StorageType.LOCAL,
-                )
-            case _:
-                raise ValueError(f"Unsupported storage reference type: {reference.type}")
-
-    def _with_runner_context(self, runner_context: "RunnerContext") -> "StorageLocation":
-        return replace(self, runner_context=runner_context)
-
-    def to_message(self) -> storage_pb.StorageLocation:
-        """Convert a StorageLocation object to a StorageLocation protobuf message."""
-        reference = storage_pb.StorageLocationReference(type=self.type.value)
-        match self.type:
-            case StorageType.AWS_S3:
-                reference.aws_s3_bucket = storage_pb.AWSS3BucketReference(bucket=self.location)
-            case StorageType.GCS:
-                reference.gcs_bucket = storage_pb.GCSBucketReference(bucket=self.location)
-            case StorageType.AZURE_BLOB:
-                reference.azure_blob = storage_pb.AzureBlobReference(container=self.location)
-            case StorageType.LOCAL:
-                reference.local = storage_pb.LocalReference(path=self.location)
-        return storage_pb.StorageLocation(id=uuid_to_uuid_message(self.id), name=self.name, reference=reference)
-
-    def read(self, path: str) -> bytes:
-        runner_context = self.runner_context or RunnerContext()
-
-        with runner_context.tracer.span(f"{self.type.name.lower()}.read") as span:
-            span.set_attribute("path", path)
-            match self.type:
-                case StorageType.GCS:
-                    span.set_attribute("bucket", self.location)
-                    store = runner_context.gcs_client(self.location)
-                case StorageType.AWS_S3:
-                    span.set_attribute("bucket", self.location)
-                    if isinstance(self, AWSS3StorageLocation) and self.region:
-                        store = runner_context.s3_client(self.location, region=self.region)
-                    else:
-                        store = runner_context.s3_client(self.location)
-                case StorageType.AZURE_BLOB:
-                    if not isinstance(self, AzureBlobStorageLocation) or not self.storage_account_resource_id:
-                        raise ValueError("Azure storage location is missing its storage account resource ID")
-                    span.set_attribute("storage_account_resource_id", self.storage_account_resource_id)
-                    span.set_attribute("container", self.location)
-                    store = runner_context.azure_client(self.storage_account_resource_id, self.location)
-                case StorageType.LOCAL:
-                    from obstore.store import LocalStore  # noqa: PLC0415
-
-                    span.set_attribute("root_directory", self.location)
-                    root = runner_context.local_path(self.location)
-                    if not self.location or not root.is_dir():
-                        raise ValueError(f"Local storage location root is not available: {self.location!r}")
-                    store = LocalStore(root)
-
-            import obstore  # noqa: PLC0415
-
-            return bytes(obstore.get(store, path).bytes())
-
-
-@dataclass(frozen=True)
-class AWSS3StorageLocation(StorageLocation):
-    region: str | None = field(default=None, kw_only=True)
-
-    def to_message(self) -> storage_pb.StorageLocation:
-        """Include the S3 bucket and its region in the storage reference."""
-        message = super().to_message()
-        message.reference = AWSS3BucketReference(self.location, self.region or "").to_message()
-        return message
-
-
-@dataclass(frozen=True)
-class GCSStorageLocation(StorageLocation):
-    project_id: str = field(default="", kw_only=True)
-    bucket_location: str = field(default="", kw_only=True)
-
-    def to_message(self) -> storage_pb.StorageLocation:
-        message = super().to_message()
-        message.reference = GCSBucketReference(self.location, self.project_id, self.bucket_location).to_message()
-        return message
-
-
-@dataclass(frozen=True)
-class AzureBlobStorageLocation(StorageLocation):
-    storage_account_resource_id: str = field(kw_only=True)
-    region: str = field(default="", kw_only=True)
-
-    def __str__(self) -> str:
-        return f"{self.storage_account_resource_id}/containers/{self.location}"
-
-    def to_message(self) -> storage_pb.StorageLocation:
-        """Include the Azure account and container in the storage reference."""
-        message = super().to_message()
-        message.reference = AzureBlobReference(
-            self.storage_account_resource_id, self.location, self.region
-        ).to_message()
-        return message
-
-
 @dataclass(order=True)
 class StorageEventTrigger:
     id: UUID
-    storage_location: StorageLocation
+    storage_location_slug: str
     glob_pattern: str
 
     @classmethod
@@ -1319,7 +1097,7 @@ class StorageEventTrigger:
         """Convert a StorageEventTrigger protobuf message to a StorageEventTrigger object."""
         return cls(
             id=uuid_message_to_uuid(trigger.id),
-            storage_location=StorageLocation.from_message(trigger.storage_location or storage_pb.StorageLocation()),
+            storage_location_slug=trigger.storage_location.slug if trigger.storage_location else "",
             glob_pattern=trigger.glob_pattern,
         )
 
@@ -1327,48 +1105,32 @@ class StorageEventTrigger:
         """Convert a StorageEventTrigger object to a StorageEventTrigger protobuf message."""
         return automation_pb.StorageEventTrigger(
             id=uuid_to_uuid_message(self.id),
-            storage_location=self.storage_location.to_message(),
+            storage_location=storage_pb.StorageLocation(slug=self.storage_location_slug),
             glob_pattern=self.glob_pattern,
         )
 
 
-class StorageEventType(Enum):
-    CREATED = storage_pb.StorageEventType.CREATED
-
-
-_STORAGE_EVENT_TYPE_TO_ENUM = {storage_event_type.value: storage_event_type for storage_event_type in StorageEventType}
-
-
 @dataclass(order=True)
 class TriggeredStorageEvent:
-    storage: StorageLocation
+    storage_location_id: UUID
     type: StorageEventType
-    location: str
+    object_key: str
 
     @classmethod
-    def from_message(
-        cls, event: storage_pb.TriggeredStorageEvent, locations: Mapping[UUID, StorageLocation]
-    ) -> "TriggeredStorageEvent":
+    def from_message(cls, event: storage_pb.TriggeredStorageEvent) -> "TriggeredStorageEvent":
         """Convert a TriggeredStorageEvent protobuf message to a TriggeredStorageEvent object."""
-        storage_location_id = uuid_message_to_uuid(event.storage_location_id)
-
-        try:
-            location = locations[storage_location_id]
-        except KeyError:
-            raise ValueError(f"Storage location with id {storage_location_id} is unknown.") from None
-
         return cls(
-            storage=location,
-            type=_STORAGE_EVENT_TYPE_TO_ENUM[event.type],
-            location=event.location,
+            storage_location_id=uuid_message_to_uuid(event.storage_location_id),
+            type=StorageEventType(event.type),
+            object_key=event.object_key,
         )
 
     def to_message(self) -> storage_pb.TriggeredStorageEvent:
         """Convert a TriggeredStorageEvent object to a TriggeredStorageEvent protobuf message."""
         return storage_pb.TriggeredStorageEvent(
-            storage_location_id=uuid_to_uuid_message(self.storage.id),
+            storage_location_id=uuid_to_uuid_message(self.storage_location_id),
             type=self.type.value,
-            location=self.location,
+            object_key=self.object_key,
         )
 
 
@@ -1440,105 +1202,12 @@ class RunnerContext:
     from multiple threads, so subclasses must synchronize mutable state and use clients that support concurrent access.
     """
 
-    def __init__(
-        self,
-        tracer: WorkflowTracer | None = None,
-        storage_locations: list[StorageLocation] | None = None,
-    ) -> None:
+    def __init__(self, tracer: WorkflowTracer | None = None) -> None:
         if tracer is None:
             from tilebox.workflows.observability.tracing import NoopWorkflowTracer  # noqa: PLC0415
 
             tracer = NoopWorkflowTracer()
         self.tracer = tracer
-        self.storage_locations: MutableMapping[UUID, StorageLocation] = {
-            sl.id: sl._with_runner_context(self)  # noqa: SLF001
-            for sl in storage_locations or []
-        }
-
-    def gcs_client(self, location: str) -> "GCSStore":
-        return _default_gcs_storage_client(location)
-
-    def s3_client(self, location: str, region: str | None = None) -> "S3Store":
-        return _default_s3_storage_client(location, region)
-
-    def local_path(self, location: str) -> Path:
-        return Path(location)
-
-    def azure_client(self, storage_account_resource_id: str, container: str) -> "AzureStore":
-        return _default_azure_storage_client(storage_account_resource_id, container)
-
-
-@lru_cache
-def _default_gcs_storage_client(bucket: str) -> "GCSStore":
-    import google.auth  # noqa: PLC0415
-    from obstore.auth.google import GoogleCredentialProvider  # noqa: PLC0415
-    from obstore.store import GCSStore  # noqa: PLC0415
-
-    credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/devstorage.read_only"])
-    return GCSStore(bucket, credential_provider=GoogleCredentialProvider(credentials=credentials))
-
-
-@lru_cache
-def _default_s3_storage_client(bucket: str, region: str | None = None) -> "S3Store":
-    return _s3_storage_client(bucket, region)
-
-
-def _s3_storage_client(bucket: str, region: str | None = None) -> "S3Store":
-    import boto3  # noqa: PLC0415
-    from botocore.exceptions import ClientError  # noqa: PLC0415
-    from obstore.auth.boto3 import Boto3CredentialProvider  # noqa: PLC0415
-    from obstore.store import S3Store  # noqa: PLC0415
-
-    session = boto3.DEFAULT_SESSION or boto3.Session()
-    if not region:
-        with closing(session.client("s3")) as client:
-            try:
-                response = client.head_bucket(Bucket=bucket)
-            except ClientError as error:
-                region = error.response.get("ResponseMetadata", {}).get("HTTPHeaders", {}).get("x-amz-bucket-region")
-                if not region:
-                    raise
-            else:
-                region = response.get("BucketRegion") or response.get("ResponseMetadata", {}).get(
-                    "HTTPHeaders", {}
-                ).get("x-amz-bucket-region")
-        if not region:
-            raise ValueError(f"S3 did not return a region for bucket {bucket!r}")
-    return S3Store(
-        bucket, region=region, credential_provider=Boto3CredentialProvider(session=session, ttl=timedelta(0))
-    )
-
-
-@lru_cache
-def _default_azure_storage_client(storage_account_resource_id: str, container: str) -> "AzureStore":
-    match = re.fullmatch(
-        r"/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Storage/storageAccounts/([^/]+)",
-        storage_account_resource_id,
-        flags=re.IGNORECASE,
-    )
-    if match is None:
-        raise ValueError(f"Invalid Azure storage account resource ID: {storage_account_resource_id!r}")
-    return _azure_storage_client(match[1], container)
-
-
-def _azure_storage_client(account_name: str, container: str) -> "AzureStore":
-    from obstore.store import AzureStore  # noqa: PLC0415
-
-    if any(
-        name in os.environ
-        for name in (
-            "AZURE_STORAGE_ACCOUNT_KEY",
-            "AZURE_STORAGE_ACCESS_KEY",
-            "AZURE_STORAGE_MASTER_KEY",
-            "AZURE_STORAGE_SAS_KEY",
-            "AZURE_STORAGE_SAS_TOKEN",
-        )
-    ):
-        return AzureStore(container, account_name=account_name)
-
-    from obstore.auth.azure import AzureCredentialProvider  # noqa: PLC0415
-
-    return AzureStore(container, account_name=account_name, credential_provider=AzureCredentialProvider())
 
 
 @dataclass(frozen=True)

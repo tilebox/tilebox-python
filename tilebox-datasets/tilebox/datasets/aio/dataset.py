@@ -12,8 +12,7 @@ from _tilebox.aio.concurrency import async_producer_consumer
 from _tilebox.aio.pagination import Pagination as PaginationProtocol
 from _tilebox.aio.pagination import paginated_request
 from _tilebox.client import AsyncConnection
-from _tilebox.errors import ArgumentError, NotFoundError
-from _tilebox.proto.tilebox.v1.id_pb import ID
+from _tilebox.tilebox.v1.id_pb import ID
 from tilebox.datasets.aio.pagination import with_progressbar, with_time_progress_callback, with_time_progressbar
 from tilebox.datasets.data.collection import Collection, CollectionInfo
 from tilebox.datasets.data.data_access import (
@@ -57,6 +56,7 @@ from tilebox.datasets.v1.data_access_connect import DataAccessServiceClient
 from tilebox.datasets.v1.data_access_pb import QueryByIDRequest, QueryRequest
 from tilebox.datasets.v1.data_ingestion_connect import DataIngestionServiceClient
 from tilebox.datasets.v1.data_ingestion_pb import DeleteRequest, IngestRequest
+from tilebox.errors import ArgumentError, NotFoundError
 
 # allow private member access: we allow it here because we want to make as much private as possible so that we can
 # minimize the publicly facing API (which allows us to change internals later, and also limits to auto-completion)

@@ -1,5 +1,6 @@
 """Semantic asset metadata authoring, compilation, and resolution."""
 
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, is_dataclass, replace
 from dataclasses import field as dataclass_field
@@ -7,7 +8,8 @@ from dataclasses import fields as dataclass_fields
 from enum import StrEnum
 from math import isnan
 from types import MappingProxyType
-from typing import Any, Literal, NotRequired, TypedDict, TypeVar, cast, overload
+from typing import Any, Literal, NotRequired, Protocol, TypedDict, TypeVar, cast, overload
+from urllib.parse import quote, unquote
 
 import numpy as np
 import xarray as xr
@@ -56,9 +58,15 @@ from tilebox.datasets.stac.v1.storage_pb import Storage, StorageScheme
 _ASSETS_MESSAGE_NAME = "datasets.stac.v1.Assets"
 _STORAGE_MESSAGE_NAME = "datasets.stac.v1.Storage"
 _AUTHENTICATION_MESSAGE_NAME = "datasets.stac.v1.Authentication"
+_STORAGE_SLUG_RE = re.compile(r"[A-Za-z0-9-]{1,100}")
 _EMPTY_MAPPING: Mapping[str, Any] = MappingProxyType({})
 _NO_COMMON = object()
 _MessageT = TypeVar("_MessageT", bound=Message[Any])
+
+
+class _HasSlug(Protocol):
+    @property
+    def slug(self) -> str: ...
 
 
 class MediaType(StrEnum):
@@ -204,6 +212,43 @@ class AssetLocation:
     storage_schemes: Mapping[str, StorageScheme] = dataclass_field(default_factory=lambda: _EMPTY_MAPPING)
     authentication_schemes: Mapping[str, AuthenticationScheme] = dataclass_field(default_factory=lambda: _EMPTY_MAPPING)
     alternate_name: str | None = None
+
+    @classmethod
+    def from_storage(
+        cls,
+        location: str | _HasSlug,
+        path: str,
+        *,
+        alternate_name: str | None = None,
+    ) -> "AssetLocation":
+        """Build a ``tbx://`` asset location pointing to a saved Tilebox storage location.
+
+        No network request or object existence check is performed.
+
+        Args:
+            location: Saved storage location slug or a ``StorageLocation`` instance.
+            path: Bucket-relative object key.
+            alternate_name: Optional STAC alternate-assets display name.
+
+        Returns:
+            An ``AssetLocation`` with a ``tbx://<slug>/<key>`` href.
+
+        Raises:
+            TypeError: If ``location`` is not a string or location object, or ``path`` is not a string.
+            ValueError: If the slug or relative object path is invalid.
+        """
+        if isinstance(location, str):
+            slug = location
+        elif isinstance(getattr(location, "slug", None), str):
+            slug = location.slug
+        else:
+            raise TypeError("location must be a storage location slug or a StorageLocation")
+        if not _STORAGE_SLUG_RE.fullmatch(slug):
+            raise ValueError("expected a storage location slug (1-100 letters, digits, or hyphens)")
+        if not isinstance(path, str):
+            raise TypeError("path must be a string")
+        _validate_storage_object_path(path)
+        return cls(href=f"tbx://{slug}/{quote(path, safe='/')}", alternate_name=alternate_name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,7 +400,7 @@ class AssetCollection(Mapping[str, Asset]):  # noqa: PLW1641 - mutable mappings 
         for asset in materialized:
             if not isinstance(asset, Asset):
                 raise TypeError(f"assets must contain Asset instances, got {type(asset).__name__}")
-            _validate_authored_asset(asset)
+            _validate_asset(asset)
             if asset.key in result:
                 raise ValueError(f"duplicate asset key: {asset.key!r}")
             normalized = _normalize_asset(asset)
@@ -367,6 +412,36 @@ class AssetCollection(Mapping[str, Asset]):  # noqa: PLW1641 - mutable mappings 
         _merge_registry({}, locations, "storage_schemes")
         _merge_registry({}, locations, "authentication_schemes")
         return cls(MappingProxyType(result))
+
+    @classmethod
+    def from_fields(
+        cls,
+        assets: Assets,
+        *,
+        storage: Storage | None = None,
+        authentication: Authentication | None = None,
+    ) -> "AssetCollection":
+        """Resolve a semantic asset collection from compiled ingestion messages.
+
+        Args:
+            assets: Generated :class:`Assets` message, such as ``to_fields()["assets"]``.
+            storage: Optional :class:`Storage` registry referenced by asset access profiles.
+            authentication: Optional :class:`Authentication` registry referenced by asset access profiles.
+
+        Returns:
+            A read-only, mapping-like collection keyed by asset name.
+
+        Raises:
+            TypeError: If any supplied message does not have the expected protobuf type.
+            ValueError: If the compiled asset metadata is invalid or references missing schemes.
+        """
+        if not isinstance(assets, Assets):
+            raise TypeError(f"assets must be an Assets message, got {type(assets).__name__}")
+        if storage is not None and not isinstance(storage, Storage):
+            raise TypeError(f"storage must be a Storage message, got {type(storage).__name__}")
+        if authentication is not None and not isinstance(authentication, Authentication):
+            raise TypeError(f"authentication must be an Authentication message, got {type(authentication).__name__}")
+        return cls(_resolve_assets(assets, storage, authentication))
 
     @overload
     def to_fields(
@@ -477,15 +552,15 @@ def _validate_field_names(fields: AssetFieldNames | None) -> dict[str, str]:
     return overrides
 
 
-def _validate_authored_asset(asset: Asset) -> None:
-    """Validate semantic invariants required by compilation and resolution."""
+def _validate_asset(asset: Asset) -> None:
+    """Validate an asset's key, locations, media type, bands, and roles before saving or resolving it."""
     if not asset.key:
         raise ValueError("asset key cannot be empty")
-    _validate_authored_location(asset.primary, asset.key)
+    _validate_asset_location(asset.primary, asset.key)
     for alternate_key, location in asset.alternates.items():
         if not alternate_key:
             raise ValueError(f"asset {asset.key!r} has an alternate with an empty key")
-        _validate_authored_location(location, asset.key, alternate_key)
+        _validate_asset_location(location, asset.key, alternate_key)
     if asset.media_type == "":
         raise ValueError(f"asset {asset.key!r} media type cannot be empty")
     if any(not isinstance(band, Band) for band in asset.bands):
@@ -493,13 +568,47 @@ def _validate_authored_asset(asset: Asset) -> None:
     _canonical_roles(asset.roles, asset.key)
 
 
-def _validate_authored_location(location: object, asset_key: str, alternate_key: str | None = None) -> None:
-    """Validate the type and href of one authored location."""
+def _validate_storage_object_path(path: str) -> None:
+    """Validate a bucket-relative object key for a ``tbx://`` asset location."""
+    if (
+        not path
+        or path.startswith("/")
+        or "://" in path
+        or "\x00" in path
+        or any(part in {".", ".."} for part in path.split("/"))
+    ):
+        raise ValueError("expected a bucket-relative object path")
+
+
+def _validate_tbx_href(href: str) -> None:
+    """Validate the authority and relative path of a ``tbx://`` href."""
+    if any(ch in href for ch in ("?", "#", "\r", "\n", "\t")):
+        raise ValueError("tbx:// location must use tbx://<slug>/<path> without credentials, port, query, or fragment")
+    scheme, sep, rest = href.partition("://")
+    if not sep or scheme.lower() != "tbx":
+        raise ValueError("tbx:// location must use tbx://<slug>/<path>")
+    slug, slash, raw_path = rest.partition("/")
+    if not slug or not _STORAGE_SLUG_RE.fullmatch(slug):
+        raise ValueError("tbx:// location requires a valid storage location slug (1-100 letters, digits, or hyphens)")
+    if not slash:
+        raise ValueError("tbx:// location requires a bucket-relative object path")
+    _validate_storage_object_path(unquote(raw_path))
+
+
+def _validate_asset_location(location: object, asset_key: str, alternate_key: str | None = None) -> None:
+    """Validate a user-supplied asset location and its href."""
     label = "primary" if alternate_key is None else f"alternate {alternate_key!r}"
     if not isinstance(location, AssetLocation):
         raise TypeError(f"asset {asset_key!r} {label} must be an AssetLocation")
     if not location.href:
         raise ValueError(f"asset {asset_key!r} {label} location href cannot be empty")
+    scheme, sep, _ = location.href.partition(":")
+    if sep and scheme.lower() == "tbx":
+        _validate_tbx_href(location.href)
+        if location.storage_schemes or location.authentication_schemes:
+            raise ValueError(
+                f"asset {asset_key!r} {label} tbx:// location cannot specify STAC storage or authentication schemes"
+            )
 
 
 def _location(

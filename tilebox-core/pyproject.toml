@@ -29,7 +29,7 @@ packages = ["_tilebox", "tilebox"]
 packages = ["_tilebox", "tilebox"]
 
 [tool.coverage.run]
-omit = ["_tilebox/proto/*"]
+omit = ["_tilebox/tilebox/v1/*"]
 
 [tool.pytest.ini_options]
 minversion = "6.0"

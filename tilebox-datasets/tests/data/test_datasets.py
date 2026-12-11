@@ -8,7 +8,6 @@ import pytest
 from hypothesis import given
 from protobuf.wkt.google.protobuf.descriptor_pb import FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet
 
-from _tilebox.errors import NotFoundError
 from tests.data.datasets import (
     annotated_types,
     dataset_groups,
@@ -38,6 +37,7 @@ from tilebox.datasets.data.datasets import (
 from tilebox.datasets.message_pool import get_message_type
 from tilebox.datasets.schema import Assets, Authentication, Links, ProcessingSoftware, Provider, Storage
 from tilebox.datasets.v1 import core_pb, data_access_pb, dataset_type_pb
+from tilebox.errors import NotFoundError
 
 
 @given(field_annotations())
@@ -214,12 +214,12 @@ def test_create_and_update_dataset_include_field_annotations(operation: str, rep
 
     with (
         patch("tilebox.datasets.sync.client.Connection") as connection,
-        patch("tilebox.datasets.sync.client.DatasetClient"),
+        patch("tilebox.datasets.sync.dataset.DatasetClient"),
         patch.object(Dataset, "from_message", return_value=MagicMock(id=uuid4(), name="Example")),
     ):
         connection.return_value.client.return_value = dataset_service
-        with Client(url="http://localhost", token="test") as client:  # noqa: S106
-            client.create_or_update_dataset(DatasetKind.SPATIOTEMPORAL, "example", custom_fields, name="Example")
+        client = Client(url="http://localhost", token="test")  # noqa: S106
+        client.create_or_update_dataset(DatasetKind.SPATIOTEMPORAL, "example", custom_fields, name="Example")
         request = getattr(dataset_service, f"{operation}_dataset").call_args.args[0]
 
     annotations = {field.descriptor.name: field.annotation for field in request.type.fields}

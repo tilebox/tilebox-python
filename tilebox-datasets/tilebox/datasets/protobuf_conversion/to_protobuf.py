@@ -9,6 +9,8 @@ import xarray as xr
 from protobuf import DescField as FieldDescriptor
 from protobuf import DescFieldValueList, DescFieldValueMessage, DescMessage, Message
 
+from tilebox.datasets.assets.assets import AssetCollection
+from tilebox.datasets.lazy import LazyMessage
 from tilebox.datasets.protobuf_conversion.field_types import (
     EncodedMessageField,
     EnumField,
@@ -18,6 +20,9 @@ from tilebox.datasets.protobuf_conversion.field_types import (
     infer_field_type,
     is_missing,
 )
+from tilebox.datasets.stac.v1.asset_pb import Assets
+from tilebox.datasets.stac.v1.authentication_pb import Authentication
+from tilebox.datasets.stac.v1.storage_pb import Storage
 
 Record = Mapping[str, Any]
 Column = Sequence[Any] | np.ndarray | pd.Series
@@ -209,6 +214,128 @@ def _record_to_message_with_context(
         raise type(error)(f"Record {index}: {error}") from error
 
 
+def _is_scalar_message_field(
+    name: str,
+    descriptor: FieldDescriptor,
+    field_types: Mapping[str, ProtobufFieldType],
+    message_type: type[Message],
+) -> bool:
+    """Return whether a field holds a single (non-repeated) ``message_type`` value.
+
+    Normally, a single nested message field has a ``DescFieldValueMessage``
+    descriptor describing the exact protobuf message type. However, for query
+    performance ``DatasetClient`` builds a wire-level message type (via
+    ``message_pool.get_message_type(..., encoded_fields=...)``) that rewrites
+    heavy STAC fields (``Assets``, ``Links``, ``Storage``, ``Authentication``)
+    to ``REPEATED BYTES`` so raw serialized bytes can pass through without
+    decoding every nested message on every row. Because that wire descriptor no
+    longer carries the real message type, ``field_types`` tracks an
+    ``EncodedMessageField(message_type, repeated=...)`` alongside it. Check
+    ``field_types`` first so both wire-encoded and standard descriptors match.
+    """
+    field_type = field_types.get(name)
+    if isinstance(field_type, EncodedMessageField):
+        return not field_type.repeated and field_type.message_type is message_type
+    return (
+        isinstance(descriptor.value, DescFieldValueMessage)
+        and descriptor.value.message.type_name == message_type.desc().type_name
+    )
+
+
+def _is_semantic_assets_value(value: Any) -> bool:
+    return isinstance(value, AssetCollection) or (
+        isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray)
+    )
+
+
+def _as_registry_message(value: Any, message_type: type[_MessageT]) -> _MessageT | None:
+    if is_missing(value):
+        return None
+    if isinstance(value, LazyMessage) and value.message_type is message_type:
+        return value.get()
+    if isinstance(value, message_type):
+        return value
+    if isinstance(value, Message) and value.desc().type_name == message_type.desc().type_name:
+        return message_type.from_binary(value.to_binary())
+    raise TypeError(f"Expected {message_type.__name__} message but got {type(value)}")
+
+
+def _require_registry_field(matches: list[str], type_name: str, kind: str, asset_field_name: str) -> str:
+    if not matches:
+        raise ValueError(
+            f"Field {asset_field_name!r}: assets reference STAC {kind} schemes, but this dataset has no {type_name} field"
+        )
+    if len(matches) > 1:
+        raise ValueError(
+            f"Field {asset_field_name!r}: ambiguous {type_name} fields ({', '.join(matches)}); "
+            "compile assets explicitly with AssetCollection.to_fields(fields=...)"
+        )
+    return matches[0]
+
+
+def _expand_asset_fields(
+    record: Record,
+    descriptors: Mapping[str, FieldDescriptor],
+    ignore: set[str],
+    field_types: Mapping[str, ProtobufFieldType],
+) -> Record:
+    """Compile AssetCollection or Sequence[Asset] values into protobuf asset and registry fields."""
+    semantic_fields = [
+        field_name
+        for field_name, value in record.items()
+        if field_name not in ignore
+        and _is_scalar_message_field(field_name, descriptors[field_name], field_types, Assets)
+        and _is_semantic_assets_value(value)
+    ]
+    if not semantic_fields:
+        return record
+
+    storage_matches = [
+        name
+        for name, desc in descriptors.items()
+        if name not in ignore and _is_scalar_message_field(name, desc, field_types, Storage)
+    ]
+    auth_matches = [
+        name
+        for name, desc in descriptors.items()
+        if name not in ignore and _is_scalar_message_field(name, desc, field_types, Authentication)
+    ]
+
+    expanded = dict(record)
+    for field_name in semantic_fields:
+        existing_storage: Storage | None = None
+        if len(storage_matches) == 1 and storage_matches[0] in expanded:
+            try:
+                existing_storage = _as_registry_message(expanded[storage_matches[0]], Storage)
+            except (TypeError, ValueError) as error:
+                raise type(error)(f"Field {storage_matches[0]!r}: {error}") from error
+
+        existing_auth: Authentication | None = None
+        if len(auth_matches) == 1 and auth_matches[0] in expanded:
+            try:
+                existing_auth = _as_registry_message(expanded[auth_matches[0]], Authentication)
+            except (TypeError, ValueError) as error:
+                raise type(error)(f"Field {auth_matches[0]!r}: {error}") from error
+
+        raw_value = expanded[field_name]
+        try:
+            collection = raw_value if isinstance(raw_value, AssetCollection) else AssetCollection.from_assets(raw_value)
+            compiled = collection.to_fields(storage=existing_storage, authentication=existing_auth)
+        except (TypeError, ValueError) as error:
+            raise type(error)(f"Field {field_name!r}: {error}") from error
+
+        expanded[field_name] = compiled["assets"]
+        if "storage" in compiled:
+            storage_field = _require_registry_field(storage_matches, "datasets.stac.v1.Storage", "storage", field_name)
+            expanded[storage_field] = compiled["storage"]
+        if "authentication" in compiled:
+            auth_field = _require_registry_field(
+                auth_matches, "datasets.stac.v1.Authentication", "authentication", field_name
+            )
+            expanded[auth_field] = compiled["authentication"]
+    return expanded
+
+
 def _record_to_message(
     record: Record,
     message_type: type[_MessageT],
@@ -217,11 +344,12 @@ def _record_to_message(
     field_types: Mapping[str, ProtobufFieldType],
 ) -> _MessageT:
     """Convert one field-name-validated record into a protobuf message."""
+    descriptors = _fields_by_name(message_type)
+    record = _expand_asset_fields(record, descriptors, ignore, field_types)
     missing_required = [name for name in required if name not in record or is_missing(record[name])]
     if missing_required:
         raise ValueError(f"Missing required field(s): {', '.join(sorted(missing_required))}")
 
-    descriptors = _fields_by_name(message_type)
     values: dict[str, ProtoFieldValue] = {}
     for field_name, value in record.items():
         if field_name in ignore or is_missing(value):

@@ -7,7 +7,7 @@ from hypothesis import given
 from hypothesis.strategies import none, uuids
 from protobuf import Oneof
 
-from _tilebox.proto.tilebox.v1.id_pb import ID
+from _tilebox.tilebox.v1.id_pb import ID
 from tests.tasks_data import (
     artifacts,
     automations,
@@ -21,7 +21,6 @@ from tests.tasks_data import (
     release_contents,
     release_filesystem_nodes,
     single_task_submissions,
-    storage_locations,
     task_identifiers,
     task_leases,
     task_submission_groups,
@@ -51,7 +50,6 @@ from tilebox.workflows.data import (
     ReleaseContent,
     SingleTaskSubmission,
     Span,
-    StorageLocation,
     Task,
     TaskIdentifier,
     TaskLease,
@@ -287,11 +285,6 @@ def test_computed_tasks_to_message_and_back(computed_task: ComputedTask) -> None
 @given(task_leases())
 def test_task_leases_to_message_and_back(task_lease: TaskLease) -> None:
     assert TaskLease.from_message(task_lease.to_message()) == task_lease
-
-
-@given(storage_locations())
-def test_buckets_to_message_and_back(storage_location: StorageLocation) -> None:
-    assert StorageLocation.from_message(storage_location.to_message()) == storage_location
 
 
 @given(automations())

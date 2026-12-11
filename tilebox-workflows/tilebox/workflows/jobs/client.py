@@ -1,4 +1,4 @@
-from typing import Any, TypeAlias
+from typing import TypeAlias
 from uuid import UUID
 
 from _tilebox.pagination import Pagination as PaginationProtocol
@@ -40,17 +40,6 @@ from tilebox.workflows.v1.telemetry_connect import TelemetryQueryServiceClientSy
 from tilebox.workflows.v1.telemetry_pb import LogQueryFilters, QueryJobLogsRequest, QueryJobSpansRequest
 from tilebox.workflows.v1.workflows_connect import WorkflowsServiceClientSync
 from tilebox.workflows.workflows.client import WorkflowReferenceLike, resolve_workflow_id, to_workflow_slug
-
-try:
-    from IPython.display import HTML, display
-except ImportError:
-
-    class HTML:
-        def __init__(*_args: Any, **_kwargs: Any) -> None: ...
-
-    def display(*_args: Any, **_kwargs: Any) -> None:
-        raise RuntimeError("IPython is not available. Diagram can only be displayed in a notebook.")
-
 
 JobIDLike: TypeAlias = Job | UUID | str
 
@@ -267,6 +256,11 @@ class JobClient:
                 "dagre" and "elk". See https://d2lang.com/tour/layouts/
             sketchy: Whether to render the diagram in a sketchy hand drawn style. Defaults to True.
         """
+        try:
+            from IPython.display import HTML, display  # noqa: PLC0415
+        except ImportError as error:
+            raise RuntimeError("IPython is not available. Diagram can only be displayed in a notebook.") from error
+
         display(HTML(self.visualize(job_id, direction, layout, sketchy)))
 
     def visualize(self, job: JobIDLike, direction: str = "down", layout: str = "dagre", sketchy: bool = True) -> str:

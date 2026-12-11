@@ -1,12 +1,13 @@
-"""Built-in namespace parsers and obstore factories."""
+"""STAC asset URI parsers and obstore store factories."""
 
+import os
 import re
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
-from tilebox.storage._registry import Registry, StoreSpec
+from tilebox.storage.assets.registry import Registry, StoreSpec
 
 if TYPE_CHECKING:
     from obstore.store import ObjectStore
@@ -14,22 +15,34 @@ if TYPE_CHECKING:
     from tilebox.datasets.stac.v1.storage_pb import StorageScheme
 
 
-def register_backends(registry: Registry) -> None:
-    unspecified = (None, "unspecified")
+def register_stores(registry: Registry) -> None:
+    # None = no StorageScheme attached; "unspecified" = an empty StorageScheme() with UNSPECIFIED type.
+    no_scheme_or_unspecified = (None, "unspecified")
     registry.register_backend(
-        "file", uri_schemes=("file",), storage_types=unspecified, parse=_file, create=_local_store
+        "tbx",
+        uri_schemes=("tbx",),
+        allowed_storage_schemes=(None,),
+        parse=_tbx,
+        create=_unsupported_tbx_store,
+    )
+    registry.register_backend(
+        "file",
+        uri_schemes=("file",),
+        allowed_storage_schemes=no_scheme_or_unspecified,
+        parse=_file,
+        create=_local_store,
     )
     registry.register_backend(
         "s3",
         uri_schemes=("s3",),
-        storage_types=(*unspecified, "aws_s3", "custom_s3"),
+        allowed_storage_schemes=(*no_scheme_or_unspecified, "aws_s3", "custom_s3"),
         parse=_s3,
         create=partial(_cloud_store, "S3Store"),
     )
     registry.register_backend(
         "gcs",
         uri_schemes=("gs", "gcs"),
-        storage_types=(*unspecified, "google_cloud_storage"),
+        allowed_storage_schemes=(*no_scheme_or_unspecified, "google_cloud_storage"),
         parse=_gcs,
         create=partial(_cloud_store, "GCSStore"),
     )
@@ -37,45 +50,76 @@ def register_backends(registry: Registry) -> None:
     registry.register_backend(
         "azure",
         uri_schemes=("az", "azure", "abfs", "abfss"),
-        storage_types=(*unspecified, "microsoft_azure"),
+        allowed_storage_schemes=(*no_scheme_or_unspecified, "microsoft_azure"),
         parse=_azure,
         create=azure_factory,
     )
     registry.register_backend(
         "azure",
         uri_schemes=("https",),
-        storage_types=("microsoft_azure",),
+        allowed_storage_schemes=("microsoft_azure",),
         parse=_azure,
         create=azure_factory,
     )
     registry.register_backend(
         "http",
         uri_schemes=("http", "https"),
-        storage_types=(*unspecified, "aws_s3", "custom_s3", "google_cloud_storage"),
+        allowed_storage_schemes=(*no_scheme_or_unspecified, "aws_s3", "custom_s3", "google_cloud_storage"),
         parse=_http,
         create=_http_store,
     )
 
 
-def _unsigned_uri(href: str) -> SplitResult:
-    parsed = urlsplit(href)
-    if not parsed.netloc or parsed.query or parsed.fragment or parsed.password:
-        raise ValueError("expected an unsigned storage URI without query, fragment, or password")
-    return parsed
+def _split_unsigned_storage_uri(href: str) -> tuple[str, str, str]:
+    """Split an unsigned ``<scheme>://<authority>[/<path>]`` storage URI without ``urlsplit``."""
+    if any(ch in href for ch in ("?", "#", "\r", "\n", "\t")):
+        raise ValueError("expected an unsigned storage URI without query, fragment, or control characters")
+    scheme, sep, rest = href.partition("://")
+    if not sep or not scheme:
+        raise ValueError("expected an unsigned storage URI with a scheme and authority")
+    authority, _, raw_path = rest.partition("/")
+    if not authority:
+        raise ValueError("expected an unsigned storage URI with a non-empty authority")
+    return scheme.lower(), authority, raw_path
+
+
+def _tbx(href: str, _storage: "StorageScheme | None") -> tuple[StoreSpec, str]:
+    from tilebox.storage.objects import object_path, validate_slug  # noqa: PLC0415
+
+    _, slug, raw_path = _split_unsigned_storage_uri(href)
+    return StoreSpec("tbx", validate_slug(slug)), object_path(unquote(raw_path))
+
+
+def _unsupported_tbx_store(_spec: StoreSpec) -> "ObjectStore":
+    raise ValueError("Tilebox storage locations require a storage client")
+
+
+_LOCAL_FILE_URI_RE = re.compile(r"(?i:file://(?:localhost)?)(/[^\r\n\t?#]*)")
+_WINDOWS_DRIVE_RE = re.compile(r"^/([A-Za-z]:)")
 
 
 def _file(href: str, _storage: "StorageScheme | None") -> tuple[StoreSpec, str]:
-    parsed = urlsplit(href)
-    if parsed.scheme and (parsed.netloc not in {"", "localhost"} or parsed.query or parsed.fragment):
-        raise ValueError("expected a local file URI without query or fragment")
-    path = Path(unquote(parsed.path) if parsed.scheme else href).absolute()
-    return StoreSpec("file", path.anchor), str(path.relative_to(path.anchor))
+    # Switch to Path.from_uri() once we require Python >= 3.13.
+    if href[:5].lower() == "file:":
+        match = _LOCAL_FILE_URI_RE.fullmatch(href)
+        if match is None:
+            raise ValueError(
+                "expected a local file:// URI without a remote host, query, fragment, or control characters"
+            )
+        local_path = unquote(match.group(1))
+        if os.name == "nt":
+            # RFC 8089 Windows URIs look like file:///C:/path, leaving a leading slash before the drive letter.
+            local_path = _WINDOWS_DRIVE_RE.sub(r"\1", local_path)
+    else:
+        local_path = href
+    path = Path(local_path).absolute()
+    return StoreSpec("file", path.anchor), path.relative_to(path.anchor).as_posix()
 
 
 def _s3(href: str, storage: "StorageScheme | None") -> tuple[StoreSpec, str]:
-    parsed = _unsigned_uri(href)
-    if parsed.username:
-        raise ValueError("S3 URI must not contain credentials")
+    _, bucket, raw_path = _split_unsigned_storage_uri(href)
+    if "@" in bucket or ":" in bucket:
+        raise ValueError("S3 URI must not contain credentials or a port")
     options: dict[str, str | bool] = {}
     if storage is not None:
         if storage.has_field("region"):
@@ -93,34 +137,36 @@ def _s3(href: str, storage: "StorageScheme | None") -> tuple[StoreSpec, str]:
             ):
                 raise ValueError("custom S3 storage requires an HTTPS endpoint without credentials")
             options["aws_endpoint_url_s3"] = storage.platform
-    return StoreSpec("s3", parsed.netloc, tuple(sorted(options.items()))), unquote(parsed.path.lstrip("/"))
+    return StoreSpec("s3", bucket, tuple(sorted(options.items()))), unquote(raw_path.lstrip("/"))
 
 
 def _gcs(href: str, _storage: "StorageScheme | None") -> tuple[StoreSpec, str]:
-    parsed = _unsigned_uri(href)
-    if parsed.username:
-        raise ValueError("GCS URI must not contain credentials")
-    return StoreSpec("gcs", parsed.netloc), unquote(parsed.path.lstrip("/"))
+    _, bucket, raw_path = _split_unsigned_storage_uri(href)
+    if "@" in bucket or ":" in bucket:
+        raise ValueError("GCS URI must not contain credentials or a port")
+    return StoreSpec("gcs", bucket), unquote(raw_path.lstrip("/"))
 
 
 def _azure(href: str, storage: "StorageScheme | None") -> tuple[StoreSpec, str]:
-    parsed = _unsigned_uri(href)
+    scheme, authority, raw_path = _split_unsigned_storage_uri(href)
     account = storage.account if storage is not None else ""
-    if parsed.scheme in {"abfs", "abfss"}:
-        container = parsed.username or parsed.netloc
-        if parsed.username:
-            account = (parsed.hostname or "").removesuffix(".dfs.core.windows.net")
-            if parsed.netloc != f"{container}@{account}.dfs.core.windows.net":
+    if scheme in {"abfs", "abfss"}:
+        if "@" in authority:
+            container, _, host = authority.partition("@")
+            account = host.removesuffix(".dfs.core.windows.net")
+            if host != f"{account}.dfs.core.windows.net":
                 raise ValueError("unsupported Azure DFS authority")
-        path = parsed.path.lstrip("/")
+        else:
+            container = authority
+        path = raw_path.lstrip("/")
     else:
-        if parsed.scheme == "https":
-            account = parsed.netloc.removesuffix(".blob.core.windows.net")
-            if parsed.netloc != f"{account}.blob.core.windows.net":
+        if scheme == "https":
+            account = authority.removesuffix(".blob.core.windows.net")
+            if authority != f"{account}.blob.core.windows.net":
                 raise ValueError("expected an unsigned Azure href matching the account and container")
         else:
-            account = parsed.netloc
-        container, _, path = parsed.path.lstrip("/").partition("/")
+            account = authority
+        container, _, path = raw_path.lstrip("/").partition("/")
     if not re.fullmatch(r"[a-z0-9]{3,24}", account) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", container):
         raise ValueError("Azure storage requires a valid account and container")
     origin = f"https://{account}.blob.core.windows.net"
@@ -152,6 +198,8 @@ def _cloud_store(class_name: str, spec: StoreSpec) -> "ObjectStore":
     options["skip_signature"] = spec.credential_provider is None
     if spec.credential_provider is not None:
         options["credential_provider"] = spec.credential_provider
+    elif spec.backend == "gcs":
+        options["bearer_token"] = ""  # An unsigned read does not need application-default credentials.
     return getattr(store, class_name)(spec.root, **options)
 
 

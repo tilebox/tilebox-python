@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 import contextlib
 import hashlib
@@ -17,15 +15,6 @@ import anyio
 from aiofile import async_open
 
 from _tilebox.aio.concurrency import async_producer_consumer
-from tilebox.storage.client import (
-    AssetAccessPolicy,
-    Client,
-    ResolvedAsset,
-    download,
-    iter_bytes,
-    open_geotiff,
-    read_bytes,
-)
 from tilebox.storage.granule import (
     ASFStorageGranule,
     CopernicusStorageGranule,
@@ -38,20 +27,18 @@ from tilebox.storage.granule import (
 __all__ = [
     "ASFStorageClient",
     "AssetAccessPolicy",
+    "AssetClient",
     "CachingStorageClient",
     "Client",
     "CopernicusStorageClient",
     "LocalFileSystemStorageClient",
     "ResolvedAsset",
     "StorageClient",
+    "StorageLocation",
     "USGSLandsatStorageClient",
     "UmbraStorageClient",
-    "download",
     "download_objects",
-    "iter_bytes",
     "list_object_paths",
-    "open_geotiff",
-    "read_bytes",
 ]
 
 if TYPE_CHECKING:
@@ -59,11 +46,27 @@ if TYPE_CHECKING:
     import xarray as xr
     from obstore.store import GCSStore, LocalStore, S3Store
 
+    from tilebox.storage.client import (
+        AssetAccessPolicy,
+        AssetClient,
+        Client,
+        ResolvedAsset,
+    )
+    from tilebox.storage.data import StorageLocation
+
     ObjectStore: TypeAlias = S3Store | LocalStore | GCSStore
 
 
 def __getattr__(name: str) -> Any:
     match name:
+        case "AssetAccessPolicy" | "AssetClient" | "Client" | "ResolvedAsset":
+            from tilebox.storage import client  # noqa: PLC0415
+
+            value = getattr(client, name)
+        case "StorageLocation":
+            from tilebox.storage.data import StorageLocation  # noqa: PLC0415
+
+            value = StorageLocation
         case "S3Store":
             from obstore.store import S3Store  # noqa: PLC0415
 
@@ -125,7 +128,7 @@ class _HttpClient:
             await transport.aclose()
 
     async def download_quicklook(
-        self, datapoint: xr.Dataset | ASFStorageGranule, output_dir: Path | None = None
+        self, datapoint: "xr.Dataset | ASFStorageGranule", output_dir: Path | None = None
     ) -> Path:
         """Download the quicklook image for a given datapoint.
 
@@ -150,7 +153,7 @@ class _HttpClient:
             await f.write(image_data)
         return quicklook_file
 
-    async def quicklook(self, datapoint: xr.Dataset | ASFStorageGranule, width: int = 600, height: int = 600) -> None:
+    async def quicklook(self, datapoint: "xr.Dataset | ASFStorageGranule", width: int = 600, height: int = 600) -> None:
         """Display the quicklook image for a given datapoint.
 
         Requires an IPython kernel to be running. If you are not using IPython, use download_quicklook instead.
@@ -186,7 +189,7 @@ class _HttpClient:
 
     async def download(
         self,
-        datapoint: xr.Dataset | ASFStorageGranule,
+        datapoint: "xr.Dataset | ASFStorageGranule",
         output_dir: Path | None = None,
         verify: bool = True,
         extract: bool = True,
@@ -284,7 +287,7 @@ class _HttpClient:
         shutil.move(download_file, output_file)
         return output_file
 
-    async def _client(self, storage_provider: str) -> pyqwest.Client:
+    async def _client(self, storage_provider: str) -> "pyqwest.Client":
         """Get an authenticated client for the given storage provider.
 
         Args:
@@ -337,7 +340,7 @@ class CachingStorageClient(StorageClient):
             shutil.rmtree(self._cache)
 
 
-async def list_object_paths(store: ObjectStore, prefix: str) -> list[str]:
+async def list_object_paths(store: "ObjectStore", prefix: str) -> list[str]:
     import obstore as obs  # noqa: PLC0415
 
     objects = await obs.list(store, prefix).collect_async()
@@ -346,7 +349,7 @@ async def list_object_paths(store: ObjectStore, prefix: str) -> list[str]:
 
 
 async def download_objects(  # noqa: PLR0913, PLR0917
-    store: ObjectStore,
+    store: "ObjectStore",
     prefix: str,
     objects: list[str],
     output_dir: Path,
@@ -364,7 +367,7 @@ async def download_objects(  # noqa: PLR0913, PLR0917
 
 
 async def _download_worker(
-    store: ObjectStore,
+    store: "ObjectStore",
     queue: Queue[tuple[str, str]],
     output_dir: Path,
     show_progress: bool = True,
@@ -379,7 +382,7 @@ async def _download_worker(
 
 
 async def _download_object(
-    store: ObjectStore, prefix: str, obj: str, output_dir: Path, show_progress: bool = True
+    store: "ObjectStore", prefix: str, obj: str, output_dir: Path, show_progress: bool = True
 ) -> Path:
     import obstore as obs  # noqa: PLC0415
 
@@ -423,7 +426,7 @@ class ASFStorageClient(CachingStorageClient):
 
     async def download(
         self,
-        datapoint: xr.Dataset | ASFStorageGranule,
+        datapoint: "xr.Dataset | ASFStorageGranule",
         output_dir: Path | None = None,
         verify: bool = True,
         extract: bool = True,
@@ -467,7 +470,7 @@ class ASFStorageClient(CachingStorageClient):
         # we have nothing cached: download and extract zip file
         return await self._client.download(datapoint, output_zip_file.parent, verify, extract, show_progress)
 
-    async def download_quicklook(self, datapoint: xr.Dataset | ASFStorageGranule) -> Path:
+    async def download_quicklook(self, datapoint: "xr.Dataset | ASFStorageGranule") -> Path:
         """Download the quicklook image for a given datapoint.
 
         Args:
@@ -481,7 +484,7 @@ class ASFStorageClient(CachingStorageClient):
         """
         return await self._download_quicklook(datapoint)
 
-    async def quicklook(self, datapoint: xr.Dataset | ASFStorageGranule, width: int = 600, height: int = 600) -> None:
+    async def quicklook(self, datapoint: "xr.Dataset | ASFStorageGranule", width: int = 600, height: int = 600) -> None:
         """Display the quicklook image for a given datapoint.
 
         Requires an IPython kernel to be running. If you are not using IPython, use download_quicklook instead.
@@ -502,7 +505,7 @@ class ASFStorageClient(CachingStorageClient):
         quicklook = await self._download_quicklook(datapoint)
         _display_quicklook(quicklook, width, height, f"<code>Image {quicklook.name} © ASF {granule.time.year}</code>")
 
-    async def _download_quicklook(self, datapoint: xr.Dataset | ASFStorageGranule) -> Path:
+    async def _download_quicklook(self, datapoint: "xr.Dataset | ASFStorageGranule") -> Path:
         granule = ASFStorageGranule.from_data(datapoint)
         if (url := granule.urls.quicklook) is None:
             raise ValueError("No quicklook available for this granule.")
@@ -517,7 +520,7 @@ class ASFStorageClient(CachingStorageClient):
         return await self._client.download_quicklook(datapoint, output_file.parent)
 
 
-def _umbra_s3_prefix(datapoint: xr.Dataset | UmbraStorageGranule) -> str:
+def _umbra_s3_prefix(datapoint: "xr.Dataset | UmbraStorageGranule") -> str:
     granule = UmbraStorageGranule.from_data(datapoint)
     return f"sar-data/tasks/{granule.location}/"
 
@@ -539,7 +542,7 @@ class UmbraStorageClient(CachingStorageClient):
         s3_store = _s3_store_class()
         self._store: ObjectStore = s3_store(self._BUCKET, region=self._REGION, skip_signature=True)
 
-    async def list_objects(self, datapoint: xr.Dataset | UmbraStorageGranule) -> list[str]:
+    async def list_objects(self, datapoint: "xr.Dataset | UmbraStorageGranule") -> list[str]:
         """List all available objects for a given datapoint.
 
         Args:
@@ -551,7 +554,7 @@ class UmbraStorageClient(CachingStorageClient):
 
     async def download(
         self,
-        datapoint: xr.Dataset | UmbraStorageGranule,
+        datapoint: "xr.Dataset | UmbraStorageGranule",
         output_dir: Path | None = None,
         show_progress: bool = True,
         max_concurrent_downloads: int = 4,
@@ -572,7 +575,7 @@ class UmbraStorageClient(CachingStorageClient):
 
     async def download_objects(
         self,
-        datapoint: xr.Dataset | UmbraStorageGranule,
+        datapoint: "xr.Dataset | UmbraStorageGranule",
         objects: list[str],
         output_dir: Path | None = None,
         show_progress: bool = True,
@@ -598,7 +601,7 @@ class UmbraStorageClient(CachingStorageClient):
 
     async def _download_objects(
         self,
-        datapoint: xr.Dataset | UmbraStorageGranule,
+        datapoint: "xr.Dataset | UmbraStorageGranule",
         objects: list[str],
         output_dir: Path | None = None,
         show_progress: bool = True,
@@ -618,7 +621,7 @@ class UmbraStorageClient(CachingStorageClient):
         return output_folder
 
 
-def _copernicus_s3_prefix(datapoint: xr.Dataset | CopernicusStorageGranule) -> str:
+def _copernicus_s3_prefix(datapoint: "xr.Dataset | CopernicusStorageGranule") -> str:
     granule = CopernicusStorageGranule.from_data(datapoint)
     return granule.location.removeprefix("/eodata/")
 
@@ -673,7 +676,7 @@ class CopernicusStorageClient(CachingStorageClient):
             secret_access_key=secret_access_key,
         )
 
-    async def list_objects(self, datapoint: xr.Dataset | CopernicusStorageGranule) -> list[str]:
+    async def list_objects(self, datapoint: "xr.Dataset | CopernicusStorageGranule") -> list[str]:
         """List all available objects for a given datapoint.
 
         Args:
@@ -683,7 +686,7 @@ class CopernicusStorageClient(CachingStorageClient):
             List of object keys available for the given datapoint, relative to the granule location."""
         return await self._list_objects(datapoint)
 
-    async def _list_objects(self, datapoint: xr.Dataset | CopernicusStorageGranule) -> list[str]:
+    async def _list_objects(self, datapoint: "xr.Dataset | CopernicusStorageGranule") -> list[str]:
         """List all available objects for a given datapoint.
 
         Args:
@@ -701,7 +704,7 @@ class CopernicusStorageClient(CachingStorageClient):
 
     async def download(
         self,
-        datapoint: xr.Dataset | CopernicusStorageGranule,
+        datapoint: "xr.Dataset | CopernicusStorageGranule",
         output_dir: Path | None = None,
         show_progress: bool = True,
         max_concurrent_downloads: int = 4,
@@ -724,7 +727,7 @@ class CopernicusStorageClient(CachingStorageClient):
 
     async def download_objects(
         self,
-        datapoint: xr.Dataset | CopernicusStorageGranule,
+        datapoint: "xr.Dataset | CopernicusStorageGranule",
         objects: list[str],
         output_dir: Path | None = None,
         show_progress: bool = True,
@@ -750,7 +753,7 @@ class CopernicusStorageClient(CachingStorageClient):
 
     async def _download_objects(
         self,
-        datapoint: xr.Dataset | CopernicusStorageGranule,
+        datapoint: "xr.Dataset | CopernicusStorageGranule",
         objects: list[str],
         output_dir: Path | None = None,
         show_progress: bool = True,
@@ -778,7 +781,7 @@ class CopernicusStorageClient(CachingStorageClient):
             return output_folder / objects[0]
         return output_folder
 
-    async def download_quicklook(self, datapoint: xr.Dataset | CopernicusStorageGranule) -> Path:
+    async def download_quicklook(self, datapoint: "xr.Dataset | CopernicusStorageGranule") -> Path:
         """Download the quicklook image for a given datapoint.
 
         Args:
@@ -793,7 +796,7 @@ class CopernicusStorageClient(CachingStorageClient):
         return await self._download_quicklook(datapoint)
 
     async def quicklook(
-        self, datapoint: xr.Dataset | CopernicusStorageGranule, width: int = 600, height: int = 600
+        self, datapoint: "xr.Dataset | CopernicusStorageGranule", width: int = 600, height: int = 600
     ) -> None:
         """Display the quicklook image for a given datapoint.
 
@@ -812,7 +815,7 @@ class CopernicusStorageClient(CachingStorageClient):
         quicklook = await self._download_quicklook(granule)
         _display_quicklook(quicklook, width, height, f"<code>{granule.granule_name} © ESA {granule.time.year}</code>")
 
-    async def _download_quicklook(self, datapoint: xr.Dataset | CopernicusStorageGranule) -> Path:
+    async def _download_quicklook(self, datapoint: "xr.Dataset | CopernicusStorageGranule") -> Path:
         granule = CopernicusStorageGranule.from_data(datapoint)
         if granule.thumbnail is None:
             raise ValueError(f"No quicklook available for {granule.granule_name}")
@@ -847,7 +850,7 @@ class CopernicusStorageClient(CachingStorageClient):
         return output_folder / granule.thumbnail
 
 
-def _landsat_s3_prefix(datapoint: xr.Dataset | USGSLandsatStorageGranule) -> str:
+def _landsat_s3_prefix(datapoint: "xr.Dataset | USGSLandsatStorageGranule") -> str:
     granule = USGSLandsatStorageGranule.from_data(datapoint)
     return granule.location.removeprefix("s3://usgs-landsat/")
 
@@ -878,7 +881,7 @@ class USGSLandsatStorageClient(CachingStorageClient):
             self._BUCKET, region=self._REGION, request_payer=True, credential_provider=boto3_credential_provider()
         )
 
-    async def list_objects(self, datapoint: xr.Dataset | USGSLandsatStorageGranule) -> list[str]:
+    async def list_objects(self, datapoint: "xr.Dataset | USGSLandsatStorageGranule") -> list[str]:
         """List all available objects for a given datapoint.
 
         Args:
@@ -890,7 +893,7 @@ class USGSLandsatStorageClient(CachingStorageClient):
 
     async def download(
         self,
-        datapoint: xr.Dataset | USGSLandsatStorageGranule,
+        datapoint: "xr.Dataset | USGSLandsatStorageGranule",
         output_dir: Path | None = None,
         show_progress: bool = True,
         max_concurrent_downloads: int = 4,
@@ -911,7 +914,7 @@ class USGSLandsatStorageClient(CachingStorageClient):
 
     async def download_objects(
         self,
-        datapoint: xr.Dataset | USGSLandsatStorageGranule,
+        datapoint: "xr.Dataset | USGSLandsatStorageGranule",
         objects: list[str],
         output_dir: Path | None = None,
         show_progress: bool = True,
@@ -937,7 +940,7 @@ class USGSLandsatStorageClient(CachingStorageClient):
 
     async def _download_objects(
         self,
-        datapoint: xr.Dataset | USGSLandsatStorageGranule,
+        datapoint: "xr.Dataset | USGSLandsatStorageGranule",
         objects: list[str],
         output_dir: Path | None = None,
         show_progress: bool = True,
@@ -956,7 +959,7 @@ class USGSLandsatStorageClient(CachingStorageClient):
         await download_objects(self._store, prefix, objects, output_folder, show_progress, max_concurrent_downloads)
         return output_folder
 
-    async def download_quicklook(self, datapoint: xr.Dataset | USGSLandsatStorageGranule) -> Path:
+    async def download_quicklook(self, datapoint: "xr.Dataset | USGSLandsatStorageGranule") -> Path:
         """Download the quicklook image for a given datapoint.
 
         Args:
@@ -971,7 +974,7 @@ class USGSLandsatStorageClient(CachingStorageClient):
         return await self._download_quicklook(datapoint)
 
     async def quicklook(
-        self, datapoint: xr.Dataset | USGSLandsatStorageGranule, width: int = 600, height: int = 600
+        self, datapoint: "xr.Dataset | USGSLandsatStorageGranule", width: int = 600, height: int = 600
     ) -> None:
         """Display the quicklook image for a given datapoint.
 
@@ -989,7 +992,7 @@ class USGSLandsatStorageClient(CachingStorageClient):
         quicklook = await self._download_quicklook(datapoint)
         _display_quicklook(quicklook, width, height, f"<code>Image {quicklook.name} © USGS</code>")
 
-    async def _download_quicklook(self, datapoint: xr.Dataset | USGSLandsatStorageGranule) -> Path:
+    async def _download_quicklook(self, datapoint: "xr.Dataset | USGSLandsatStorageGranule") -> Path:
         granule = USGSLandsatStorageGranule.from_data(datapoint)
         if granule.thumbnail is None:
             raise ValueError(f"No quicklook available for {granule.granule_name}")
@@ -1015,7 +1018,7 @@ class LocalFileSystemStorageClient(StorageClient):
         super().__init__()
         self._root = Path(root)
 
-    async def list_objects(self, datapoint: xr.Dataset | LocationStorageGranule) -> list[str]:
+    async def list_objects(self, datapoint: "xr.Dataset | LocationStorageGranule") -> list[str]:
         """List all available objects for a given datapoint."""
         granule = LocationStorageGranule.from_data(datapoint)
         granule_path = self._root / granule.location
@@ -1023,7 +1026,7 @@ class LocalFileSystemStorageClient(StorageClient):
 
     async def download(
         self,
-        datapoint: xr.Dataset | LocationStorageGranule,
+        datapoint: "xr.Dataset | LocationStorageGranule",
     ) -> Path:
         """No-op download method, as the data is already on the local file system.
 
@@ -1039,7 +1042,7 @@ class LocalFileSystemStorageClient(StorageClient):
             raise ValueError(f"Data not found on the local file system: {granule_path}")
         return granule_path
 
-    async def _download_quicklook(self, datapoint: xr.Dataset | LocationStorageGranule) -> Path:
+    async def _download_quicklook(self, datapoint: "xr.Dataset | LocationStorageGranule") -> Path:
         granule = LocationStorageGranule.from_data(datapoint)
         if granule.thumbnail is None:
             raise ValueError(f"No quicklook available for {granule.location}")
@@ -1048,7 +1051,7 @@ class LocalFileSystemStorageClient(StorageClient):
             raise ValueError(f"Quicklook not found on the local file system: {quicklook_path}")
         return quicklook_path
 
-    async def download_quicklook(self, datapoint: xr.Dataset | LocationStorageGranule) -> Path:
+    async def download_quicklook(self, datapoint: "xr.Dataset | LocationStorageGranule") -> Path:
         """No-op download_quicklook method, as the quicklook image is already on the local file system.
 
         Args:
@@ -1064,7 +1067,7 @@ class LocalFileSystemStorageClient(StorageClient):
         return await self._download_quicklook(datapoint)
 
     async def quicklook(
-        self, datapoint: xr.Dataset | LocationStorageGranule, width: int = 600, height: int = 600
+        self, datapoint: "xr.Dataset | LocationStorageGranule", width: int = 600, height: int = 600
     ) -> None:
         """Display the quicklook image for a given datapoint.
 

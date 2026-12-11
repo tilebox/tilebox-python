@@ -92,11 +92,9 @@ def test_client_close_flushes_owned_traces_and_preserves_shared_exporters() -> N
     shared = InMemorySpanExporter()
     tracing._get_tilebox_tracer_provider().add_span_processor(SimpleSpanProcessor(shared))
     first_exporter, second_exporter = InMemorySpanExporter(), InMemorySpanExporter()
-    with (
-        patch.object(tracing, "OTLPSpanExporter", side_effect=[first_exporter, second_exporter]),
-        Client(url="http://localhost:9999", token="test-key") as first,  # noqa: S106
-        Client(url="http://localhost:9999", token="test-key") as second,  # noqa: S106
-    ):
+    with patch.object(tracing, "OTLPSpanExporter", side_effect=[first_exporter, second_exporter]):
+        first = Client(url="http://localhost:9999", token="test-key")  # noqa: S106
+        second = Client(url="http://localhost:9999", token="test-key")  # noqa: S106
         tracer_ref = weakref.ref(first._tracer)
         with first._tracer.span("first"):
             pass
@@ -112,6 +110,7 @@ def test_client_close_flushes_owned_traces_and_preserves_shared_exporters() -> N
             tracing.configure_otel_tracing(service="updated", endpoint="https://collector.example")
         with second._tracer.span("second"):
             pass
+        second.close()
 
     assert [span.name for span in second_exporter.get_finished_spans()] == ["second"]
     assert second_exporter.export([]) is SpanExportResult.FAILURE

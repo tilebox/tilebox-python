@@ -1,9 +1,9 @@
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Self, TypeAlias
+from typing import TYPE_CHECKING, Literal, Self, TypeAlias
 
-from _tilebox.proto.tilebox.v1 import query_pb
+from _tilebox.tilebox.v1 import query_pb
 from _tilebox.time import _convert_to_datetime, datetime_to_timestamp, timestamp_to_datetime
 
 if TYPE_CHECKING:
@@ -85,7 +85,12 @@ class TimeInterval:
     def __repr__(self) -> str:
         return self.format()
 
-    def format(self, endpoints: bool = True, sep: str = ", ", timespec: str = "milliseconds") -> str:
+    def format(
+        self,
+        endpoints: bool = True,
+        sep: str = ", ",
+        timespec: Literal["auto", "hours", "minutes", "seconds", "milliseconds", "microseconds"] = "milliseconds",
+    ) -> str:
         """Human readable representation of the time interval
 
         Args:

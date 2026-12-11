@@ -2,13 +2,10 @@ import json
 from collections.abc import Awaitable
 from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Annotated
-from uuid import uuid4
 
 import pytest
 
 from tests.proto.test_pb import SampleArgs
-from tilebox.workflows.cache import InMemoryCache
-from tilebox.workflows.data import Task as TaskData
 from tilebox.workflows.data import TaskIdentifier, UnboundTaskIdentifier
 from tilebox.workflows.runner.task_runner import ExecutionContext as RunnerExecutionContext
 from tilebox.workflows.task import (
@@ -89,7 +86,7 @@ def test_task_validation_execute_awaitable_with_value_return_type() -> None:
     with pytest.raises(TypeError, match="to not have a return value"):
 
         class InvalidAwaitableTask(Task):
-            def execute(self, context: ExecutionContext) -> Awaitable[int]:  # ty: ignore[invalid-method-override]
+            def execute(self, context: ExecutionContext) -> Awaitable[int]:  # ty: ignore[incompatible-method-override]
                 _ = context
 
                 async def execute_async() -> int:
@@ -151,7 +148,7 @@ def test_task_validation_execute_invalid_signature_no_params() -> None:
             def identifier() -> tuple[str, str]:
                 return "tilebox.tests.TaskWithInvalidExecuteSignature", "v0.1"
 
-            def execute(self) -> None:  # ty: ignore[invalid-method-override]
+            def execute(self) -> None:  # ty: ignore[incompatible-method-override]
                 pass
 
 
@@ -163,7 +160,7 @@ def test_task_validation_execute_invalid_signature_too_many_params() -> None:
             def identifier() -> tuple[str, str]:
                 return "tilebox.tests.TaskWithInvalidExecuteSignature", "v0.1"
 
-            def execute(self, context: ExecutionContext, invalid: int) -> None:  # ty: ignore[invalid-method-override]
+            def execute(self, context: ExecutionContext, invalid: int) -> None:  # ty: ignore[incompatible-method-override]
                 pass
 
 
@@ -175,7 +172,7 @@ def test_task_validation_execute_invalid_return_type() -> None:
             def identifier() -> tuple[str, str]:
                 return "tilebox.tests.TaskWithInvalidExecuteReturnType", "v0.1"
 
-            def execute(self, context: ExecutionContext) -> int:  # ty: ignore[invalid-method-override]
+            def execute(self, context: ExecutionContext) -> int:  # ty: ignore[incompatible-method-override]
                 _ = context
                 return 5
 
@@ -524,8 +521,7 @@ class TaskB(Task):
 
 @pytest.fixture
 def context() -> RunnerExecutionContext:
-    parent = TaskData(uuid4(), TaskIdentifier("Parent", "v0.0"))
-    return RunnerExecutionContext(None, parent, job_cache=InMemoryCache())  # ty: ignore[invalid-argument-type]
+    return RunnerExecutionContext()
 
 
 def test_merge_future_tasks_to_submissions(context: RunnerExecutionContext) -> None:

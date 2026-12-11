@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from tilebox.storage._registry import Registry, StoreSpec
+from tilebox.storage.assets.registry import Registry, StoreSpec
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
@@ -16,9 +16,9 @@ if TYPE_CHECKING:
 
 
 def register_authentication(registry: Registry, s3_credentials: Mapping[str, "S3CredentialProvider"]) -> None:
-    from tilebox.storage._planetary_computer import bind_credentials  # noqa: PLC0415
+    from tilebox.storage.assets.planetary_computer import bind_credentials  # noqa: PLC0415
 
-    for backend in ("file", "http", "s3", "gcs", "azure"):
+    for backend in ("file", "http", "s3", "gcs", "azure", "tbx"):
         registry.register_authentication(backend, None, _anonymous)
     registry.register_authentication("s3", "s3", _S3Authentication(s3_credentials))
     registry.register_signer("azure", "https://planetarycomputer.microsoft.com/api/sas/v1/sign", bind_credentials)
@@ -34,6 +34,10 @@ def _anonymous(
 class _S3Credentials:
     # Identity equality supports even unhashable caller providers, without using secret values as keys.
     provider: "S3CredentialProvider" = field(repr=False)
+
+    @property
+    def config(self) -> Mapping[str, "Any"]:
+        return getattr(self.provider, "config", {})
 
     def __call__(self) -> "S3Credential | Coroutine[Any, Any, S3Credential]":
         return self.provider()

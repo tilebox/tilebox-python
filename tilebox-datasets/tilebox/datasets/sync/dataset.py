@@ -10,10 +10,9 @@ from tqdm.auto import tqdm
 
 from _tilebox.client import Connection
 from _tilebox.concurrency import concurrent_producer_consumer
-from _tilebox.errors import ArgumentError, NotFoundError
 from _tilebox.pagination import Pagination as PaginationProtocol
 from _tilebox.pagination import paginated_request
-from _tilebox.proto.tilebox.v1.id_pb import ID
+from _tilebox.tilebox.v1.id_pb import ID
 from tilebox.datasets.data.collection import Collection, CollectionInfo
 from tilebox.datasets.data.data_access import (
     QueryFilters,
@@ -61,6 +60,7 @@ from tilebox.datasets.v1.data_access_connect import DataAccessServiceClientSync
 from tilebox.datasets.v1.data_access_pb import QueryByIDRequest, QueryRequest
 from tilebox.datasets.v1.data_ingestion_connect import DataIngestionServiceClientSync
 from tilebox.datasets.v1.data_ingestion_pb import DeleteRequest, IngestRequest
+from tilebox.errors import ArgumentError, NotFoundError
 
 # allow private member access: we allow it here because we want to make as much private as possible so that we can
 # minimize the publicly facing API (which allows us to change internals later, and also limits to auto-completion)

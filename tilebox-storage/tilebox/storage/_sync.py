@@ -1,11 +1,9 @@
-from __future__ import annotations
-
 import asyncio
 from collections.abc import Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from tilebox.storage.aio import ASFStorageClient as _ASFStorageClient
 from tilebox.storage.aio import CopernicusStorageClient as _CopernicusStorageClient
@@ -38,7 +36,7 @@ def _run(coroutine: Coroutine[Any, Any, _T]) -> _T:
 
     # A synchronous caller blocks its own loop. Use a separate thread, preserving tracing and logging context.
     with ThreadPoolExecutor(max_workers=1) as executor:
-        return cast(_T, executor.submit(copy_context().run, asyncio.run, coroutine).result())
+        return executor.submit(copy_context().run, asyncio.run, coroutine).result()
 
 
 class ASFStorageClient:
@@ -57,7 +55,7 @@ class ASFStorageClient:
 
     def download(
         self,
-        datapoint: xr.Dataset | ASFStorageGranule,
+        datapoint: "xr.Dataset | ASFStorageGranule",
         output_dir: Path | None = None,
         verify: bool = True,
         extract: bool = True,
@@ -66,11 +64,11 @@ class ASFStorageClient:
         """Download the data for a datapoint, and optionally verify and extract it."""
         return _run(self._client.download(datapoint, output_dir, verify, extract, show_progress))
 
-    def download_quicklook(self, datapoint: xr.Dataset | ASFStorageGranule) -> Path:
+    def download_quicklook(self, datapoint: "xr.Dataset | ASFStorageGranule") -> Path:
         """Download the quicklook image for a datapoint."""
         return _run(self._client.download_quicklook(datapoint))
 
-    def quicklook(self, datapoint: xr.Dataset | ASFStorageGranule, width: int = 600, height: int = 600) -> None:
+    def quicklook(self, datapoint: "xr.Dataset | ASFStorageGranule", width: int = 600, height: int = 600) -> None:
         """Display the quicklook image in IPython."""
         _run(self._client.quicklook(datapoint, width, height))
 
@@ -95,13 +93,13 @@ class UmbraStorageClient:
         """
         self._client = _UmbraStorageClient(cache_directory)
 
-    def list_objects(self, datapoint: xr.Dataset | UmbraStorageGranule) -> list[str]:
+    def list_objects(self, datapoint: "xr.Dataset | UmbraStorageGranule") -> list[str]:
         """List object keys relative to the granule location."""
         return _run(self._client.list_objects(datapoint))
 
     def download(
         self,
-        datapoint: xr.Dataset | UmbraStorageGranule,
+        datapoint: "xr.Dataset | UmbraStorageGranule",
         output_dir: Path | None = None,
         show_progress: bool = True,
         max_concurrent_downloads: int = 4,
@@ -111,7 +109,7 @@ class UmbraStorageClient:
 
     def download_objects(
         self,
-        datapoint: xr.Dataset | UmbraStorageGranule,
+        datapoint: "xr.Dataset | UmbraStorageGranule",
         objects: list[str],
         output_dir: Path | None = None,
         show_progress: bool = True,
@@ -152,13 +150,13 @@ class CopernicusStorageClient:
         """
         self._client = _CopernicusStorageClient(access_key, secret_access_key, cache_directory)
 
-    def list_objects(self, datapoint: xr.Dataset | CopernicusStorageGranule) -> list[str]:
+    def list_objects(self, datapoint: "xr.Dataset | CopernicusStorageGranule") -> list[str]:
         """List object keys relative to the granule location."""
         return _run(self._client.list_objects(datapoint))
 
     def download(
         self,
-        datapoint: xr.Dataset | CopernicusStorageGranule,
+        datapoint: "xr.Dataset | CopernicusStorageGranule",
         output_dir: Path | None = None,
         show_progress: bool = True,
         max_concurrent_downloads: int = 4,
@@ -168,7 +166,7 @@ class CopernicusStorageClient:
 
     def download_objects(
         self,
-        datapoint: xr.Dataset | CopernicusStorageGranule,
+        datapoint: "xr.Dataset | CopernicusStorageGranule",
         objects: list[str],
         output_dir: Path | None = None,
         show_progress: bool = True,
@@ -179,11 +177,13 @@ class CopernicusStorageClient:
             self._client.download_objects(datapoint, objects, output_dir, show_progress, max_concurrent_downloads)
         )
 
-    def download_quicklook(self, datapoint: xr.Dataset | CopernicusStorageGranule) -> Path:
+    def download_quicklook(self, datapoint: "xr.Dataset | CopernicusStorageGranule") -> Path:
         """Download the quicklook image for a datapoint."""
         return _run(self._client.download_quicklook(datapoint))
 
-    def quicklook(self, datapoint: xr.Dataset | CopernicusStorageGranule, width: int = 600, height: int = 600) -> None:
+    def quicklook(
+        self, datapoint: "xr.Dataset | CopernicusStorageGranule", width: int = 600, height: int = 600
+    ) -> None:
         """Display the quicklook image in IPython."""
         _run(self._client.quicklook(datapoint, width, height))
 
@@ -211,13 +211,13 @@ class USGSLandsatStorageClient:
         """
         self._client = _USGSLandsatStorageClient(cache_directory)
 
-    def list_objects(self, datapoint: xr.Dataset | USGSLandsatStorageGranule) -> list[str]:
+    def list_objects(self, datapoint: "xr.Dataset | USGSLandsatStorageGranule") -> list[str]:
         """List object keys relative to the granule location."""
         return _run(self._client.list_objects(datapoint))
 
     def download(
         self,
-        datapoint: xr.Dataset | USGSLandsatStorageGranule,
+        datapoint: "xr.Dataset | USGSLandsatStorageGranule",
         output_dir: Path | None = None,
         show_progress: bool = True,
         max_concurrent_downloads: int = 4,
@@ -227,7 +227,7 @@ class USGSLandsatStorageClient:
 
     def download_objects(
         self,
-        datapoint: xr.Dataset | USGSLandsatStorageGranule,
+        datapoint: "xr.Dataset | USGSLandsatStorageGranule",
         objects: list[str],
         output_dir: Path | None = None,
         show_progress: bool = True,
@@ -238,11 +238,13 @@ class USGSLandsatStorageClient:
             self._client.download_objects(datapoint, objects, output_dir, show_progress, max_concurrent_downloads)
         )
 
-    def download_quicklook(self, datapoint: xr.Dataset | USGSLandsatStorageGranule) -> Path:
+    def download_quicklook(self, datapoint: "xr.Dataset | USGSLandsatStorageGranule") -> Path:
         """Download the quicklook image for a datapoint."""
         return _run(self._client.download_quicklook(datapoint))
 
-    def quicklook(self, datapoint: xr.Dataset | USGSLandsatStorageGranule, width: int = 600, height: int = 600) -> None:
+    def quicklook(
+        self, datapoint: "xr.Dataset | USGSLandsatStorageGranule", width: int = 600, height: int = 600
+    ) -> None:
         """Display the quicklook image in IPython."""
         _run(self._client.quicklook(datapoint, width, height))
 
@@ -266,18 +268,18 @@ class LocalFileSystemStorageClient:
         """
         self._client = _LocalFileSystemStorageClient(root)
 
-    def list_objects(self, datapoint: xr.Dataset | LocationStorageGranule) -> list[str]:
+    def list_objects(self, datapoint: "xr.Dataset | LocationStorageGranule") -> list[str]:
         """List object paths relative to the granule location."""
         return _run(self._client.list_objects(datapoint))
 
-    def download(self, datapoint: xr.Dataset | LocationStorageGranule) -> Path:
+    def download(self, datapoint: "xr.Dataset | LocationStorageGranule") -> Path:
         """Locate the data already on the local file system."""
         return _run(self._client.download(datapoint))
 
-    def download_quicklook(self, datapoint: xr.Dataset | LocationStorageGranule) -> Path:
+    def download_quicklook(self, datapoint: "xr.Dataset | LocationStorageGranule") -> Path:
         """Locate the quicklook image already on the local file system."""
         return _run(self._client.download_quicklook(datapoint))
 
-    def quicklook(self, datapoint: xr.Dataset | LocationStorageGranule, width: int = 600, height: int = 600) -> None:
+    def quicklook(self, datapoint: "xr.Dataset | LocationStorageGranule", width: int = 600, height: int = 600) -> None:
         """Display the quicklook image in IPython."""
         _run(self._client.quicklook(datapoint, width, height))

@@ -1,32 +1,37 @@
-from __future__ import annotations
-
 import asyncio
 import inspect
 import json
 import logging
-from collections.abc import Awaitable, Callable, Generator, Iterator, MutableMapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import copy_context
-from threading import RLock
-from typing import TYPE_CHECKING, cast
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 from warnings import warn
 
 from opentelemetry.trace.status import StatusCode
 
-from tilebox.workflows.cache import JobCache
+from tilebox.workflows.cache import (
+    AsyncCacheView,
+    CacheView,
+    JobCache,
+    _CacheRegistry,
+    _default_cache,
+    _NoLegacyCache,
+)
 from tilebox.workflows.data import (
     ComputedTask,
     FailedTask,
     ProgressIndicator,
-    StorageLocation,
     Task,
 )
 from tilebox.workflows.observability._logging import StructuredLogger
 from tilebox.workflows.observability.tracing import NoopWorkflowTracer, WorkflowTracer, start_job_span
 from tilebox.workflows.runner.runner import Runner
 from tilebox.workflows.task import (
+    AsyncClients,
     CurrentTask,
     FutureTask,
     ProgressUpdate,
@@ -37,7 +42,7 @@ from tilebox.workflows.task import ExecutionContext as ExecutionContextBase
 from tilebox.workflows.task import Task as TaskInstance
 
 if TYPE_CHECKING:
-    from tilebox.workflows.client import Client
+    from tilebox.workflows.task import _TaskClients
 
 _MAX_TASK_PROGRESS_INDICATORS = 1000
 
@@ -46,14 +51,21 @@ class TaskExecutor:
     def __init__(  # noqa: PLR0913, PLR0917
         self,
         runner: Runner,
-        cache: JobCache,
+        cache: JobCache | None,
         tracer: WorkflowTracer,
         task_logger: StructuredLogger,
         runner_context: RunnerContext,
         fallback_cluster: str,
+        clients: "_TaskClients",
+        *,
+        cache_registry: _CacheRegistry | None = None,
     ) -> None:
+        self.clients = clients
         self.runner = runner
         self.cache = cache
+        self.cache_registry = cache_registry or _CacheRegistry(
+            runner.caches, clients.storage if clients is not None else None
+        )
         self.tracer = tracer
         self.task_logger = task_logger
         self.fallback_cluster = fallback_cluster
@@ -62,7 +74,7 @@ class TaskExecutor:
     def execute_task(
         self,
         task: Task,
-        wrap_execute_context_manager: Callable[[Task, ExecutionContext], AbstractContextManager[None]] | None = None,
+        wrap_execute_context_manager: "Callable[[Task, ExecutionContext], AbstractContextManager[None]] | None" = None,
     ) -> ComputedTask | FailedTask:
         context: ExecutionContext | None = None
         try:
@@ -80,7 +92,21 @@ class TaskExecutor:
                 )
                 return FailedTask(task.id, task.display, was_workflow_error=False, progress_updates=[])
 
-            context = ExecutionContext(self, task, self.cache.group(str(task.job.id)))
+            sync_caches, async_caches = self.cache_registry.for_job(task.job.id)
+            legacy_cache = self.cache.group(str(task.job.id)) if self.cache is not None else None
+            context = ExecutionContext(
+                job_id=task.job.id,
+                display=task.display,
+                workflow_id=task.identifier.workflow_id,
+                clients=self.clients,
+                caches=sync_caches,
+                async_caches=async_caches,
+                logger=self.task_logger.bind(task_id=str(task.id)),
+                tracer=self.tracer,
+                runner_context=self.runner_context,
+                legacy_task=task,
+                legacy_job_cache=legacy_cache,
+            )
             if wrap_execute_context_manager is None:
                 wrap_execute_context_manager = _noop_context_manager
 
@@ -98,7 +124,7 @@ class TaskExecutor:
 
                     return ComputedTask(
                         id=task.id,
-                        display=task.display,
+                        display=context.display,
                         sub_tasks=merge_future_tasks_to_submissions(
                             context._sub_tasks,  # noqa: SLF001
                             self.fallback_cluster,
@@ -114,6 +140,7 @@ class TaskExecutor:
                         workflow_error,
                         was_workflow_error=True,
                         progress_updates=_finalize_mutable_progress_trackers(context._progress_indicators),  # noqa: SLF001
+                        display=context.display,
                     )
                 except Exception as error:  # noqa: BLE001
                     span.record_exception(error)
@@ -123,32 +150,124 @@ class TaskExecutor:
                         error,
                         was_workflow_error=True,
                         progress_updates=_finalize_mutable_progress_trackers(context._progress_indicators),  # noqa: SLF001
+                        display=context.display,
                     )
         except Exception as error:  # noqa: BLE001
             progress_updates = []
+            display = task.display
             if context is not None:
                 progress_updates = _finalize_mutable_progress_trackers(context._progress_indicators)  # noqa: SLF001
+                display = context.display
             return FailedTask.from_task_error(
                 task,
                 error,
                 was_workflow_error=False,
                 progress_updates=progress_updates,
+                display=display,
             )
 
 
+class _LegacyCurrentTask:
+    """Compatibility proxy for deprecated ``ExecutionContext.current_task``."""
+
+    def __init__(self, context: "ExecutionContext", task: Task) -> None:
+        self._context = context
+        self._task = task
+
+    @property
+    def display(self) -> str | None:
+        return self._context.display
+
+    @display.setter
+    def display(self, value: str | None) -> None:
+        self._context.display = value
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._task, name)
+
+
 class ExecutionContext(ExecutionContextBase):
-    def __init__(self, executor: TaskExecutor, task: Task, job_cache: JobCache) -> None:
-        self._executor = executor
-        # Executing tasks have a job, unlike general Task data objects.
-        self.current_task = cast(CurrentTask, task)
-        self.job_cache = job_cache
+    def __init__(  # noqa: PLR0913
+        self,
+        *,
+        job_id: UUID | None = None,
+        display: str | None = None,
+        workflow_id: UUID | None = None,
+        clients: "_TaskClients | None" = None,
+        caches: Mapping[str, CacheView] | None = None,
+        async_caches: Mapping[str, AsyncCacheView] | None = None,
+        logger: StructuredLogger | None = None,
+        tracer: WorkflowTracer | None = None,
+        runner_context: RunnerContext | None = None,
+        legacy_task: Task | None = None,
+        legacy_job_cache: JobCache | None = None,
+    ) -> None:
+        self._job_id = job_id
+        self._display = display
+        self._workflow_id = workflow_id
+        self._caches: Mapping[str, CacheView] = caches if caches is not None else MappingProxyType({})
+        self._logger = logger if logger is not None else StructuredLogger(logging.getLogger("tilebox.workflows.noop"))
+        self._tracer: WorkflowTracer = tracer if tracer is not None else NoopWorkflowTracer()
+        self._runner_context = runner_context if runner_context is not None else RunnerContext()
+        # Only retained for the deprecated current_task and job_cache properties.
+        self._legacy_task = legacy_task
+        self._legacy_job_cache = legacy_job_cache
         self._sub_tasks: list[FutureTask] = []
         self._progress_indicators: dict[str | None, ProgressUpdate] = {}
-        if executor is None or task is None:
-            # Some tests instantiate an execution context only to exercise local subtask merging helpers.
-            self._logger = StructuredLogger(logging.getLogger("tilebox.workflows.noop"))
-        else:
-            self._logger = executor.task_logger.bind(task_id=str(task.id))
+        if clients is not None:
+            self.datasets = clients.datasets
+            self.storage = clients.storage
+            self.jobs = clients.jobs
+            self.aio = AsyncClients(
+                datasets=clients.aio.datasets,
+                storage=clients.aio.storage,
+                caches=async_caches if async_caches is not None else MappingProxyType({}),
+            )
+
+    @property
+    def display(self) -> str | None:
+        return self._display
+
+    @display.setter
+    def display(self, value: str | None) -> None:
+        self._display = value
+
+    @property
+    def job_id(self) -> UUID:
+        if self._job_id is None:
+            raise RuntimeError("No job is associated with this execution context.")
+        return self._job_id
+
+    @property
+    def current_task(self) -> CurrentTask:
+        warn(
+            "ExecutionContext.current_task is deprecated; use ExecutionContext.display and ExecutionContext.job_id "
+            "instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        if self._legacy_task is None:
+            raise RuntimeError("No task is associated with this execution context.")
+        return cast(CurrentTask, _LegacyCurrentTask(self, self._legacy_task))
+
+    @property
+    def cache(self) -> CacheView:
+        return _default_cache(self._caches)
+
+    @property
+    def caches(self) -> Mapping[str, CacheView]:
+        return self._caches
+
+    @property
+    def job_cache(self) -> JobCache:
+        warn(
+            "ExecutionContext.job_cache is deprecated; use ExecutionContext.cache or ExecutionContext.caches instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        if self._legacy_job_cache is not None:
+            return self._legacy_job_cache
+        return _NoLegacyCache()
 
     def submit_subtask(
         self,
@@ -181,7 +300,7 @@ class ExecutionContext(ExecutionContextBase):
             cluster=cluster,
             max_retries=max_retries,
             optional=optional,
-            workflow_id=self.current_task.identifier.workflow_id,
+            workflow_id=self._workflow_id,
         )
         self._sub_tasks.append(subtask)
         return subtask
@@ -229,9 +348,7 @@ class ExecutionContext(ExecutionContextBase):
 
     @property
     def runner_context(self) -> RunnerContext:
-        if self._executor is None:
-            return RunnerContext()
-        return self._executor.runner_context
+        return self._runner_context
 
     @property
     def logger(self) -> StructuredLogger:
@@ -239,53 +356,7 @@ class ExecutionContext(ExecutionContextBase):
 
     @property
     def tracer(self) -> WorkflowTracer:
-        if self._executor is None:
-            return NoopWorkflowTracer()
-        return self._executor.tracer
-
-
-class LazyStorageLocations(MutableMapping[UUID, StorageLocation]):
-    def __init__(self, client: Client, runner_context: RunnerContext) -> None:
-        self._client = client
-        self._runner_context = runner_context
-        self._locations: dict[UUID, StorageLocation] = {}
-        self._loaded = False
-        self._lock = RLock()
-
-    def _load(self) -> None:
-        with self._lock:
-            if self._loaded:
-                return
-            self._locations = {
-                location.id: location._with_runner_context(self._runner_context)  # noqa: SLF001
-                for location in self._client.storage_locations().all()
-            }
-            self._loaded = True
-
-    def __getitem__(self, key: UUID) -> StorageLocation:
-        with self._lock:
-            self._load()
-            return self._locations[key]
-
-    def __setitem__(self, key: UUID, value: StorageLocation) -> None:
-        with self._lock:
-            self._load()
-            self._locations[key] = value
-
-    def __delitem__(self, key: UUID) -> None:
-        with self._lock:
-            self._load()
-            del self._locations[key]
-
-    def __iter__(self) -> Iterator[UUID]:
-        with self._lock:
-            self._load()
-            return iter(tuple(self._locations))
-
-    def __len__(self) -> int:
-        with self._lock:
-            self._load()
-            return len(self._locations)
+        return self._tracer
 
 
 def _finalize_mutable_progress_trackers(

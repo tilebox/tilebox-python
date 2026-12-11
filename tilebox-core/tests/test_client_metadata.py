@@ -54,10 +54,10 @@ def test_minimal_client_header(*_: object) -> None:
 
 @patch("_tilebox.client_metadata.package_version")
 def test_falls_back_to_core_package_version(package_version: object) -> None:
-    package_version.side_effect = [PackageNotFoundError, "1.2.3"]  # ty: ignore[unresolved-attribute]
+    package_version.side_effect = [PackageNotFoundError, "1.2.3"]  # ty: ignore[missing-attribute]
 
     assert _package_version() == "1.2.3"
-    package_version.assert_any_call("tilebox-core")  # ty: ignore[unresolved-attribute]
+    package_version.assert_any_call("tilebox-core")  # ty: ignore[missing-attribute]
 
 
 @pytest.mark.parametrize(

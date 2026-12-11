@@ -5,7 +5,7 @@ from warnings import warn
 
 from shapely import Geometry, from_wkb, to_wkb
 
-from _tilebox.proto.tilebox.v1 import query_pb
+from _tilebox.tilebox.v1 import query_pb
 from _tilebox.time import _convert_to_datetime, datetime_to_timestamp
 from tilebox.datasets.query.expression import Expression
 from tilebox.datasets.query.id_interval import IDInterval

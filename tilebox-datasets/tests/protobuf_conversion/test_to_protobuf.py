@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -185,3 +186,245 @@ def test_ignored_columns_do_not_participate_in_shape_validation() -> None:
 def test_conversion_errors_include_record_and_field_context() -> None:
     with pytest.raises(TypeError, match="Record 0: Field 'some_repeated_int': Expected an iterable"):
         to_messages([{"some_repeated_int": 1}], ExampleDatapoint)
+
+
+def _stac_message_type(
+    name: str,
+    *,
+    storage_fields: tuple[str, ...] = ("storage",),
+    auth_fields: tuple[str, ...] = ("authentication",),
+) -> type[Any]:
+    fields = [
+        FieldDescriptorProto(
+            name="assets",
+            number=1,
+            label=FieldDescriptorProto.Label.OPTIONAL,
+            type=FieldDescriptorProto.Type.MESSAGE,
+            type_name=".datasets.stac.v1.Assets",
+        ),
+    ]
+    next_num = 2
+    for field_name in storage_fields:
+        fields.append(
+            FieldDescriptorProto(
+                name=field_name,
+                number=next_num,
+                label=FieldDescriptorProto.Label.OPTIONAL,
+                type=FieldDescriptorProto.Type.MESSAGE,
+                type_name=".datasets.stac.v1.Storage",
+            )
+        )
+        next_num += 1
+    for field_name in auth_fields:
+        fields.append(
+            FieldDescriptorProto(
+                name=field_name,
+                number=next_num,
+                label=FieldDescriptorProto.Label.OPTIONAL,
+                type=FieldDescriptorProto.Type.MESSAGE,
+                type_name=".datasets.stac.v1.Authentication",
+            )
+        )
+        next_num += 1
+    file_descriptor = FileDescriptorProto(
+        name=f"tests/protobuf_conversion/{name}.proto",
+        package="tests.protobuf_conversion.assets_ingest",
+        dependency=[
+            "datasets/stac/v1/asset.proto",
+            "datasets/stac/v1/authentication.proto",
+            "datasets/stac/v1/storage.proto",
+        ],
+        message_type=[DescriptorProto(name=name, field=fields)],
+    )
+    schema = AnnotatedType(
+        FileDescriptorSet(file=[file_descriptor]), f"tests.protobuf_conversion.assets_ingest.{name}", []
+    )
+    return get_message_type(schema)
+
+
+def test_ingest_accepts_asset_collection_and_sequence_directly() -> None:
+    from tilebox.datasets.assets import Asset, AssetCollection, AssetLocation, MediaType  # noqa: PLC0415
+    from tilebox.datasets.stac.v1.asset_pb import Assets  # noqa: PLC0415
+    from tilebox.datasets.stac.v1.authentication_pb import (  # noqa: PLC0415
+        Authentication,
+        AuthenticationScheme,
+        KnownAuthenticationType,
+    )
+    from tilebox.datasets.stac.v1.storage_pb import KnownStorageType, Storage, StorageScheme  # noqa: PLC0415
+
+    # Dataset with only an Assets field (no Storage/Authentication columns) works for tbx:// and plain URLs.
+    assets_only = _stac_message_type("AssetsOnly", storage_fields=(), auth_fields=())
+    tbx_asset = Asset(
+        key="ortho",
+        primary=AssetLocation.from_storage("drone-bucket", "flights/ortho.tif"),
+        media_type=MediaType.CLOUD_OPTIMIZED_GEOTIFF,
+    )
+    converted = to_messages(
+        [{"assets": [tbx_asset]}, {"assets": AssetCollection.from_assets([tbx_asset])}], assets_only
+    )
+    assert len(converted) == 2
+    for message in converted:
+        roundtrip = AssetCollection.from_fields(Assets.from_binary(message.assets.to_binary()))
+        assert roundtrip == AssetCollection.from_assets([tbx_asset])
+
+    # Columnar and DataFrame inputs accept AssetCollection and list[Asset] per row.
+    columnar = to_messages({"assets": [[tbx_asset], AssetCollection.from_assets([tbx_asset])]}, assets_only)
+    assert len(columnar) == 2
+    frame = pd.DataFrame({"assets": [[tbx_asset], None]})
+    from_df = to_messages(frame, assets_only)
+    assert from_df[0].has_field("assets")
+    assert not from_df[1].has_field("assets")
+
+    # External STAC assets auto-populate custom-named Storage/Authentication fields and merge existing link schemes.
+    full_type = _stac_message_type(
+        "FullStac",
+        storage_fields=("stac_storage",),
+        auth_fields=("stac_auth",),
+    )
+    s3_scheme = StorageScheme(known_type=KnownStorageType.AWS_S3, region="us-west-2")
+    link_scheme = StorageScheme(
+        known_type=KnownStorageType.GOOGLE_CLOUD_STORAGE, platform="https://storage.googleapis.com"
+    )
+    s3_auth = AuthenticationScheme(known_type=KnownAuthenticationType.S3)
+    ext_asset = Asset(
+        key="red",
+        primary=AssetLocation(
+            "s3://bucket/B04.tif",
+            storage_schemes={"aws": s3_scheme},
+            authentication_schemes={"s3": s3_auth},
+        ),
+    )
+    merged = to_messages(
+        [{"assets": [ext_asset], "stac_storage": Storage(schemes={"gcs": link_scheme})}],
+        full_type,
+    )[0]
+    decoded_storage = Storage.from_binary(merged.stac_storage.to_binary())
+    decoded_auth = Authentication.from_binary(merged.stac_auth.to_binary())
+    assert set(decoded_storage.schemes) == {"aws", "gcs"}
+    assert set(decoded_auth.schemes) == {"s3"}
+    assert AssetCollection.from_fields(
+        Assets.from_binary(merged.assets.to_binary()),
+        storage=decoded_storage,
+        authentication=decoded_auth,
+    ) == AssetCollection.from_assets([ext_asset])
+
+    # Missing Storage/Authentication columns raise clear errors when assets require them.
+    with pytest.raises(ValueError, match=r"no datasets\.stac\.v1\.Storage field"):
+        to_messages([{"assets": [ext_asset]}], assets_only)
+
+    # Ambiguous Storage columns raise clear errors when assets require them, but succeed when unneeded.
+    ambiguous_type = _stac_message_type("AmbiguousStorage", storage_fields=("s1", "s2"), auth_fields=("a1",))
+    assert len(to_messages([{"assets": [tbx_asset]}], ambiguous_type)) == 1
+    with pytest.raises(ValueError, match=r"ambiguous datasets\.stac\.v1\.Storage fields"):
+        to_messages([{"assets": [ext_asset]}], ambiguous_type)
+
+    # Invalid elements in a sequence fail with record and field context.
+    with pytest.raises(TypeError, match="Record 0: Field 'assets': assets must contain Asset instances"):
+        to_messages([{"assets": ["not-an-asset"]}], assets_only)
+
+    # Bad values in sibling registry fields report the registry field name, not 'assets'.
+    with pytest.raises(TypeError, match="Record 0: Field 'stac_storage': Expected Storage message"):
+        to_messages([{"assets": [tbx_asset], "stac_storage": "not-a-storage-msg"}], full_type)
+
+    # Empty asset lists and AssetCollections compile to an empty Assets message.
+    empty_msgs = to_messages([{"assets": []}, {"assets": AssetCollection.from_assets([])}], assets_only)
+    assert [AssetCollection.from_fields(Assets.from_binary(m.assets.to_binary())) for m in empty_msgs] == [
+        AssetCollection.from_assets([]),
+        AssetCollection.from_assets([]),
+    ]
+
+
+def test_ingest_semantic_assets_with_encoded_wire_message_type() -> None:
+    """Exercise the exact _wire_message_type + EncodedMessageField path used by CollectionClient.ingest()."""
+    from tilebox.datasets.assets import Asset, AssetCollection, AssetLocation, MediaType  # noqa: PLC0415
+    from tilebox.datasets.lazy import LazyMessage  # noqa: PLC0415
+    from tilebox.datasets.protobuf_conversion.field_types import encoded_message_field_types  # noqa: PLC0415
+    from tilebox.datasets.stac.v1.asset_pb import Assets  # noqa: PLC0415
+    from tilebox.datasets.stac.v1.authentication_pb import (  # noqa: PLC0415
+        Authentication,
+        AuthenticationScheme,
+        KnownAuthenticationType,
+    )
+    from tilebox.datasets.stac.v1.storage_pb import KnownStorageType, Storage, StorageScheme  # noqa: PLC0415
+
+    file_descriptor = FileDescriptorProto(
+        name="tests/protobuf_conversion/wire_stac.proto",
+        package="tests.protobuf_conversion.wire_stac",
+        dependency=[
+            "datasets/stac/v1/asset.proto",
+            "datasets/stac/v1/authentication.proto",
+            "datasets/stac/v1/storage.proto",
+        ],
+        message_type=[
+            DescriptorProto(
+                name="WireStac",
+                field=[
+                    FieldDescriptorProto(
+                        name="assets",
+                        number=1,
+                        label=FieldDescriptorProto.Label.OPTIONAL,
+                        type=FieldDescriptorProto.Type.MESSAGE,
+                        type_name=".datasets.stac.v1.Assets",
+                    ),
+                    FieldDescriptorProto(
+                        name="storage",
+                        number=2,
+                        label=FieldDescriptorProto.Label.OPTIONAL,
+                        type=FieldDescriptorProto.Type.MESSAGE,
+                        type_name=".datasets.stac.v1.Storage",
+                    ),
+                    FieldDescriptorProto(
+                        name="authentication",
+                        number=3,
+                        label=FieldDescriptorProto.Label.OPTIONAL,
+                        type=FieldDescriptorProto.Type.MESSAGE,
+                        type_name=".datasets.stac.v1.Authentication",
+                    ),
+                ],
+            )
+        ],
+    )
+    schema = AnnotatedType(
+        FileDescriptorSet(file=[file_descriptor]), "tests.protobuf_conversion.wire_stac.WireStac", []
+    )
+    field_types = encoded_message_field_types(get_message_type(schema))
+    wire_type: type[Any] = get_message_type(schema, encoded_fields=tuple(field_types))
+
+    s3_scheme = StorageScheme(known_type=KnownStorageType.AWS_S3, region="us-west-2")
+    link_scheme = StorageScheme(
+        known_type=KnownStorageType.GOOGLE_CLOUD_STORAGE, platform="https://storage.googleapis.com"
+    )
+    s3_auth = AuthenticationScheme(known_type=KnownAuthenticationType.S3)
+    ext_asset = Asset(
+        key="red",
+        primary=AssetLocation(
+            "s3://bucket/B04.tif",
+            storage_schemes={"aws": s3_scheme},
+            authentication_schemes={"s3": s3_auth},
+        ),
+        media_type=MediaType.CLOUD_OPTIMIZED_GEOTIFF,
+    )
+    lazy_link_storage = LazyMessage(Storage, Storage(schemes={"gcs": link_scheme}).to_binary())
+
+    wire_msgs = to_messages(
+        [
+            {"assets": [ext_asset], "storage": lazy_link_storage},
+            {"assets": AssetCollection.from_assets([ext_asset])},
+        ],
+        wire_type,
+        field_types=field_types,
+    )
+    assert len(wire_msgs) == 2
+
+    decoded_storage_0 = Storage.from_binary(b"".join(wire_msgs[0].storage))
+    decoded_auth_0 = Authentication.from_binary(b"".join(wire_msgs[0].authentication))
+    assert set(decoded_storage_0.schemes) == {"aws", "gcs"}
+    assert set(decoded_auth_0.schemes) == {"s3"}
+    assert AssetCollection.from_fields(
+        Assets.from_binary(b"".join(wire_msgs[0].assets)),
+        storage=decoded_storage_0,
+        authentication=decoded_auth_0,
+    ) == AssetCollection.from_assets([ext_asset])
+
+    decoded_storage_1 = Storage.from_binary(b"".join(wire_msgs[1].storage))
+    assert set(decoded_storage_1.schemes) == {"aws"}

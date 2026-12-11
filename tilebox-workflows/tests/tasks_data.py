@@ -30,14 +30,11 @@ from tilebox.datasets.query.time_interval import TimeInterval
 from tilebox.workflows.data import (
     Artifact,
     AutomationPrototype,
-    AWSS3StorageLocation,
-    AzureBlobStorageLocation,
     Cluster,
     ComputedTask,
     CronTrigger,
     ExecutionStats,
     FilesystemNode,
-    GCSStorageLocation,
     Idling,
     Job,
     JobState,
@@ -46,8 +43,6 @@ from tilebox.workflows.data import (
     ReleaseContent,
     SingleTaskSubmission,
     StorageEventTrigger,
-    StorageLocation,
-    StorageType,
     Task,
     TaskIdentifier,
     TaskLease,
@@ -332,28 +327,6 @@ def task_leases(draw: DrawFn) -> TaskLease:
 
 
 @composite
-def storage_locations(draw: DrawFn) -> StorageLocation:
-    """A hypothesis strategy for generating random storage locations"""
-    storage_location_id = draw(uuids(version=4))
-    location = draw(alphanumerical_text(min_size=4, max_size=30))
-    storage_type = draw(sampled_from(StorageType))
-
-    if storage_type == StorageType.AZURE_BLOB:
-        account = draw(alphanumerical_text(min_size=3, max_size=24))
-        account_resource_id = (
-            f"/subscriptions/example/resourceGroups/storage/providers/Microsoft.Storage/storageAccounts/{account}"
-        )
-        return AzureBlobStorageLocation(
-            storage_location_id, location, storage_type, storage_account_resource_id=account_resource_id
-        )
-    if storage_type == StorageType.AWS_S3:
-        return AWSS3StorageLocation(storage_location_id, location, storage_type)
-    if storage_type == StorageType.GCS:
-        return GCSStorageLocation(storage_location_id, location, storage_type)
-    return StorageLocation(storage_location_id, location, storage_type)
-
-
-@composite
 def cron_triggers(draw: DrawFn) -> CronTrigger:
     """A hypothesis strategy for generating random cron_triggers"""
     trigger_id = draw(uuids(version=4))
@@ -367,9 +340,9 @@ def cron_triggers(draw: DrawFn) -> CronTrigger:
 def storage_event_triggers(draw: DrawFn) -> StorageEventTrigger:
     """A hypothesis strategy for generating random storage_event_triggers"""
     trigger_id = draw(uuids(version=4))
-    storage_location = draw(storage_locations())
+    storage_location_slug = draw(alphanumerical_text(min_size=1, max_size=100))
     glob_pattern = draw(alphanumerical_text())
-    return StorageEventTrigger(trigger_id, storage_location, glob_pattern)
+    return StorageEventTrigger(trigger_id, storage_location_slug, glob_pattern)
 
 
 @composite

@@ -31,7 +31,58 @@
 
 # Tilebox Storage
 
-Download satellite payload data for your [Tilebox datasets](https://pypi.org/project/tilebox-datasets/).
+Read dataset assets and access buckets, containers, or directories registered as Tilebox storage locations.
+
+## Saved storage locations
+
+Use `tilebox.storage.Client` with `TILEBOX_API_KEY` or pass `token=` explicitly.
+Address a saved location by slug. A storage-event task can instead pass the `UUID`
+in `self.trigger.storage_location_id` and the relative path in `self.trigger.object_key`.
+
+```python
+import obstore
+from tilebox.storage import Client
+
+storage = Client()
+locations = storage.locations()
+metadata = storage.location("scene-archive")
+manifest = storage.read_bytes("scene-archive", "scene/manifest.json")
+bucket = storage.open_obstore("scene-archive", write=True)
+obstore.put(bucket, "scene/manifest-copy.json", manifest)
+```
+
+`open_obstore()` requests one access session and returns a native obstore store. Anonymous
+locations use unsigned requests; client-managed locations use the provider credentials on your
+machine. For temporary Tilebox credentials, obstore caches the credentials and calls the SDK
+for a new session when it needs one. Renewals use the location UUID and the original `write` setting.
+
+By default, delegated credentials allow writes (including deletes) if the location enables them,
+and reads only otherwise. Pass `write=True` to fail when delegated writes are disabled, or
+`write=False` to request read-only credentials. Read helpers such as `read_bytes` always request
+read-only credentials. `write` has no effect on static keys, client-managed credentials, anonymous
+access, or local filesystem permissions.
+
+For AWS S3 locations with Requester Pays enabled, obstore signs requests with
+`x-amz-request-payer: requester`. AWS can charge the account whose credentials sign the request.
+Anonymous access cannot be used with Requester Pays.
+
+`read_bytes`, `iter_bytes`, `download`, `write_bytes`, and `upload` on `Client` operate on a
+saved location and object key (and `open_geotiff` on the async client). Use `client.assets` to
+resolve, read, stream, download, or open GeoTIFFs for dataset `Asset`s — including `tbx://<slug>/<path>`
+assets backed by a saved Tilebox storage location. Use async obstore operations with stores opened by
+the async client so it can await credential renewal:
+
+```python
+import obstore
+from tilebox.storage.aio import Client
+
+
+async def load_manifest():
+    storage = Client()
+    bucket = await storage.open_obstore("scene-archive")
+    result = await obstore.get_async(bucket, "scene/manifest.json")
+    return bytes(await result.bytes_async())
+```
 
 ## Quickstart
 
@@ -95,10 +146,10 @@ from tilebox.storage.aio import Client
 assets = AssetCollection.from_datapoint(datapoint)
 storage = Client()
 
-resolved = storage.resolve(assets["red"])  # Local metadata validation only; no network requests.
-geotiff = await storage.open_geotiff(assets["red"])
-metadata = await storage.read_bytes(assets["mtl.json"], max_bytes=1_000_000)
-await storage.download(assets["red"], "data/red.tif")
+resolved = await storage.assets.resolve(assets["red"])
+geotiff = await storage.assets.open_geotiff(assets["red"])
+metadata = await storage.assets.read_bytes(assets["mtl.json"], max_bytes=1_000_000)
+await storage.assets.download(assets["red"], "data/red.tif")
 ```
 
 The asset must declare the Planetary Computer `signedUrl` flow for
@@ -114,11 +165,11 @@ refreshes them on demand near expiry. `resolved.href` stays unsigned; callers do
 tokens or close a transport. Token requests use `pyqwest` and bounded async Tenacity retries.
 
 Use async obstore operations if accessing `resolved.store` directly. Download NetCDF and HDF assets
-with `download()` before opening them locally; `open_geotiff()` only supports GeoTIFF assets.
+with `download()` before opening them locally; `client.assets.open_geotiff()` only supports GeoTIFF assets.
 
 ## Asset locations and credentials
 
-The asset client supports local paths and `file`, `s3`, `gs`/`gcs`, `az`/`azure`, `abfs`/`abfss`,
+The asset client supports local paths and `tbx`, `file`, `s3`, `gs`/`gcs`, `az`/`azure`, `abfs`/`abfss`,
 and HTTP(S) locations. Azure forms are:
 
 - `az://account/container/key` (also `azure`)

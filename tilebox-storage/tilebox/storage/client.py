@@ -1,260 +1,371 @@
-"""Asset-oriented asynchronous storage access."""
+"""Asynchronous object storage client and dataset asset sub-client."""
 
+import asyncio
 import os
-import threading
-import uuid
-from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from functools import partial
 from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
+from uuid import UUID
 
-from tilebox.storage._registry import Registry, StoreSpec
+from protobuf.wkt.google.protobuf.empty_pb import Empty
+
+from _tilebox.client import AsyncConnection, Transport
+from _tilebox.uuid import must_uuid_to_uuid_message
+from tilebox.errors import AuthenticationError, NotFoundError
+from tilebox.query import Pagination
+from tilebox.storage.data import StorageLocation, StorageSubscriptionEvent
+from tilebox.storage.objects import (
+    AssetAccessPolicy,
+    AssetResolver,
+    ResolvedAsset,
+    deprecate_asset_shortcut,
+    download_store_object_async,
+    iter_store_bytes_async,
+    object_path,
+    open_store_geotiff,
+    put_args,
+    read_store_bytes_async,
+    validate_slug,
+)
+from tilebox.storage.proto.workflows.v1 import storage_location_pb as pb
+from tilebox.storage.proto.workflows.v1.storage_location_connect import StorageLocationServiceClient
+
+__all__ = [
+    "AssetAccessPolicy",
+    "AssetClient",
+    "Client",
+    "ResolvedAsset",
+]
 
 if TYPE_CHECKING:
     from async_geotiff import GeoTIFF
+    from connectrpc.interceptor import Interceptor
     from obstore.store import ObjectStore, S3CredentialProvider
 
-    from tilebox.datasets.assets.assets import Asset, AssetLocation
-    from tilebox.datasets.stac.v1.authentication_pb import AuthenticationScheme
-    from tilebox.datasets.stac.v1.storage_pb import StorageScheme
+    from tilebox.datasets.assets.assets import Asset
 
 
-@dataclass(frozen=True, slots=True)
-class AssetAccessPolicy:
-    """Policy controlling deterministic asset-location selection."""
-
-    preferred_schemes: tuple[str, ...] = ("file", "s3", "gs", "gcs", "az", "azure", "abfs", "abfss", "https", "http")
-
-
-@dataclass(frozen=True, slots=True)
-class ResolvedAsset:
-    """A resolved asset location ready for object-level access."""
-
-    asset: "Asset"
-    location: "AssetLocation"
-    store: "ObjectStore"
-    path: str
-    storage_scheme: "StorageScheme | None"
-    authentication_scheme: "AuthenticationScheme | None"
-
-    @property
-    def href(self) -> str:
-        """The original selected location, never a refreshed signed URL."""
-        return self.location.href
-
-
-class Client:
-    """Resolve and access dataset assets using reusable object stores."""
+class AssetClient(AssetResolver):
+    """Resolve and read dataset assets asynchronously."""
 
     def __init__(
         self,
         *,
+        open_location: "Callable[[str], Awaitable[ObjectStore]]",
         policy: AssetAccessPolicy | None = None,
-        s3_credentials: Mapping[str, "S3CredentialProvider"] | None = None,
+        s3_credentials: "Mapping[str, S3CredentialProvider] | None" = None,
     ) -> None:
-        """Create an asset storage client.
+        super().__init__(policy=policy, s3_credentials=s3_credentials)
+        self._open_location = open_location
+
+    async def resolve(self, asset: "Asset") -> ResolvedAsset:
+        """Select a supported asset location and return its object store and path.
+
+        External STAC locations are resolved offline. ``tbx://`` locations open a
+        cached read-only session for the referenced Tilebox storage location.
 
         Args:
-            policy: Location-selection policy. By default local, S3, Google Cloud,
-                Azure, and HTTP locations are preferred in that order.
-            s3_credentials: Explicit S3 credential providers keyed by the location's
-                authentication scheme name. The mapping is copied at construction;
-                providers are invoked on reads, not during resolution. Locations
-                without authentication metadata always use unsigned cloud requests.
-        """
-        self.policy = policy or AssetAccessPolicy()
-        self._registry = Registry.default(s3_credentials=s3_credentials)
-        self._stores: dict[StoreSpec, ObjectStore] = {}
-        self._stores_lock = threading.RLock()
-
-    def resolve(self, asset: "Asset") -> ResolvedAsset:
-        """Resolve an asset without making a network request.
-
-        Args:
-            asset: Asset whose best supported location should be selected.
+            asset: Dataset asset with a primary location and optional alternates.
 
         Returns:
-            The selected location, object store, object path, and access metadata.
+            The selected location, its object store, and the path within that store.
 
         Raises:
-            ValueError: If no location can be accessed by this client.
+            ValueError: If no location can be opened with the configured backends and credentials.
         """
-        candidates = [("primary", asset.primary), *asset.alternates.items()]
-        rank = {scheme: index for index, scheme in enumerate(self.policy.preferred_schemes)}
-        candidates.sort(key=lambda item: rank.get(_uri_scheme(item[1].href), len(rank)))
-
         rejected = []
-        for label, location in candidates:
+        for label, location in self._ordered_candidates(asset):
             try:
                 spec, path, storage, authentication = self._registry.resolve(location)
-                store = self._store_for(spec)
-            except (TypeError, ValueError) as error:
+                store = await self._open_location(spec.root) if spec.backend == "tbx" else self._store_for(spec)
+            except (AuthenticationError, NotFoundError, TypeError, ValueError) as error:
                 rejected.append(f"{label}: {error}")
                 continue
             return ResolvedAsset(asset, location, store, path, storage, authentication)
         details = "; ".join(rejected) or "asset has no locations"
         raise ValueError(f"unable to resolve asset {asset.key!r}: {details}")
 
-    def _store_for(self, spec: StoreSpec) -> "ObjectStore":
-        with self._stores_lock:
-            store = self._stores.get(spec)
-            if store is None:
-                store = self._registry.create_store(spec)
-                self._stores[spec] = store
-        return store
+    async def read_bytes(self, asset: "Asset", *, max_bytes: int | None = None) -> bytes:
+        """Read a dataset asset into memory as bytes.
 
-    async def read_bytes(
+        Args:
+            asset: Dataset asset to read.
+            max_bytes: Raise ``ValueError`` if the asset exceeds this size.
+        """
+        resolved = await self.resolve(asset)
+        return await read_store_bytes_async(resolved.store, resolved.path, max_bytes=max_bytes)
+
+    def iter_bytes(self, asset: "Asset") -> AsyncIterator[bytes]:
+        """Yield a dataset asset's bytes in chunks.
+
+        Args:
+            asset: Dataset asset to stream.
+        """
+        return self._chunks(asset)
+
+    async def _chunks(self, asset: "Asset") -> AsyncIterator[bytes]:
+        resolved = await self.resolve(asset)
+        async for chunk in iter_store_bytes_async(resolved.store, resolved.path):
+            yield chunk
+
+    async def download(self, asset: "Asset", destination: str | PathLike[str], *, overwrite: bool = True) -> Path:
+        """Download a dataset asset to a local file.
+
+        Args:
+            asset: Dataset asset to download.
+            destination: Local file path. Missing parent directories are created.
+            overwrite: Replace an existing file atomically. Set ``False`` to raise ``FileExistsError``.
+        """
+        resolved = await self.resolve(asset)
+        return await download_store_object_async(resolved.store, resolved.path, destination, overwrite=overwrite)
+
+    async def open_geotiff(self, asset: "Asset", *, prefetch: int = 32768, multiplier: float = 2.0) -> "GeoTIFF":
+        """Open a GeoTIFF dataset asset without reading pixel data.
+
+        Args:
+            asset: GeoTIFF dataset asset to open.
+            prefetch: Initial bytes to fetch when parsing TIFF metadata.
+            multiplier: Growth factor for follow-up metadata range requests.
+        """
+        resolved = await self.resolve(asset)
+        return await open_store_geotiff(resolved.store, resolved.path, prefetch=prefetch, multiplier=multiplier)
+
+
+class Client:
+    """Access saved Tilebox storage locations asynchronously and read dataset assets via ``client.assets``.
+
+    Args:
+        url: Tilebox API URL. Defaults to `TILEBOX_API_URL` or `https://api.tilebox.com`.
+        token: Tilebox API key. Defaults to `TILEBOX_API_KEY`.
+        transport: Protocol for Tilebox API calls: `http2` (default), `http1`, or `grpc`.
+        interceptors: Connect interceptors for Tilebox API calls.
+        policy: Preference order for choosing between an asset's locations.
+        s3_credentials: S3 credential providers keyed by asset authentication scheme name.
+    """
+
+    def __init__(  # noqa: PLR0913
         self,
-        asset: "Asset",
         *,
-        max_bytes: int | None = None,
-    ) -> bytes:
-        """Read an entire asset into memory.
+        url: str | None = None,
+        token: str | None = None,
+        transport: Transport = "http2",
+        interceptors: "Sequence[Interceptor]" = (),
+        policy: AssetAccessPolicy | None = None,
+        s3_credentials: "Mapping[str, S3CredentialProvider] | None" = None,
+    ) -> None:
+        api_url = url or os.getenv("TILEBOX_API_URL") or "https://api.tilebox.com"
+        api_token = (token if token is not None else os.getenv("TILEBOX_API_KEY")) or None
+        self._connection = AsyncConnection(api_url, api_token, transport=transport, interceptors=interceptors)
+        self._service = self._connection.client(StorageLocationServiceClient)
+        self._location_stores: dict[tuple[str | UUID, bool | None], ObjectStore] = {}
+        self._location_open_locks: dict[tuple[str | UUID, bool | None], asyncio.Lock] = {}
+        self._assets = AssetClient(
+            open_location=lambda slug: self.open_obstore(slug, write=False),
+            policy=policy,
+            s3_credentials=s3_credentials,
+        )
+
+    @property
+    def assets(self) -> AssetClient:
+        """Sub-client for resolving and reading dataset assets."""
+        return self._assets
+
+    async def locations(self) -> list[StorageLocation]:
+        """List the saved storage locations visible to the caller."""
+        result = await self._service.list_storage_locations(Empty())
+        return [StorageLocation.from_message(item) for item in result.locations]
+
+    async def location(self, slug: str | UUID) -> StorageLocation:
+        """Fetch metadata for a saved storage location.
 
         Args:
-            asset: Asset to resolve and read.
-            max_bytes: Optional maximum accepted object size. The request is rejected
-                before reading when the provider reports a larger size, and checked
-                again after reading when no reliable size was available beforehand.
-
-        Returns:
-            The complete object contents as Python bytes.
+            slug: The location's slug as a string, or its ID as a UUID.
         """
-        import obstore  # noqa: PLC0415
+        request = (
+            pb.GetStorageLocationRequest(id=must_uuid_to_uuid_message(slug))
+            if isinstance(slug, UUID)
+            else pb.GetStorageLocationRequest(slug=validate_slug(slug))
+        )
+        return StorageLocation.from_message(await self._service.get_storage_location(request))
 
-        resolved = self.resolve(asset)
-        result = await obstore.get_async(resolved.store, resolved.path)
-        size = result.meta.get("size")
-        if max_bytes is not None and size is not None and size > max_bytes:
-            raise ValueError(f"asset size {size} exceeds max_bytes={max_bytes}")
-        data = bytes(await result.bytes_async())
-        if max_bytes is not None and len(data) > max_bytes:
-            raise ValueError(f"asset size {len(data)} exceeds max_bytes={max_bytes}")
-        return data
-
-    async def iter_bytes(
-        self,
-        asset: "Asset",
-    ) -> AsyncIterator[bytes]:
-        """Stream an asset as provider-dependent byte chunks.
+    async def list_events(
+        self, slug: str, *, limit: int = 100, starting_after: StorageSubscriptionEvent | UUID | None = None
+    ) -> list[StorageSubscriptionEvent]:
+        """List a location's subscription events, newest first.
 
         Args:
-            asset: Asset to resolve and stream.
-
-        Yields:
-            Byte chunks whose sizes are chosen by the storage provider.
+            slug: The storage location's slug.
+            limit: Maximum number of events to return, from 1 to 100. Defaults to 100.
+            starting_after: Last event from the previous list, or its UUID. Omit to start at the newest event.
         """
-        import obstore  # noqa: PLC0415
+        if not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        cursor = starting_after.id if isinstance(starting_after, StorageSubscriptionEvent) else starting_after
+        request = pb.ListStorageSubscriptionEventsRequest(
+            storage_location_slug=slug, page=Pagination(limit, cursor).to_message()
+        )
+        response = await self._service.list_storage_subscription_events(request)
+        return [StorageSubscriptionEvent.from_message(event) for event in response.events]
 
-        resolved = self.resolve(asset)
-        result = await obstore.get_async(resolved.store, resolved.path)
-        async for chunk in result:
-            yield bytes(chunk)
+    async def open_obstore(self, slug: str | UUID, *, write: bool | None = None) -> "ObjectStore":
+        """Open a saved storage location as an obstore store.
 
+        Stores are cached on this client per ``(slug, write)`` and renew delegated credentials automatically.
+
+        Args:
+            slug: Saved storage location slug or UUID.
+            write: ``None`` uses the backend default, ``True`` requires read-write access, and ``False`` requests
+                read-only access. Only affects delegated credentials.
+        """
+        # Imported inline so constructing Client does not eagerly import obstore.
+        from tilebox.storage.location_stores import renewal_request, session_request, session_store  # noqa: PLC0415
+
+        request = session_request(slug, write)
+        key = (slug, write)
+        if (cached := self._location_stores.get(key)) is not None:
+            return cached
+        key_lock = self._location_open_locks.setdefault(key, asyncio.Lock())
+        async with key_lock:
+            if (cached := self._location_stores.get(key)) is not None:
+                return cached
+            create_session = self._service.create_storage_access_session
+            session = await create_session(request)
+            store = session_store(session, partial(create_session, renewal_request(session, request)))
+            self._location_stores[key] = store
+            return store
+
+    @deprecate_asset_shortcut
+    async def read_bytes(self, location: str | UUID, path: str, *, max_bytes: int | None = None) -> bytes:
+        """Read an object from a saved storage location into memory as bytes.
+
+        Shorthand for opening a read-only store with ``open_obstore()`` and reading it directly.
+
+        Args:
+            location: Saved storage location slug or UUID.
+            path: Bucket-relative object key.
+            max_bytes: Raise ``ValueError`` if the object exceeds this size.
+        """
+        key = object_path(path)
+        store = await self.open_obstore(location, write=False)
+        return await read_store_bytes_async(store, key, max_bytes=max_bytes)
+
+    @deprecate_asset_shortcut
+    def iter_bytes(self, location: str | UUID, path: str) -> AsyncIterator[bytes]:
+        """Yield an object's bytes in chunks from a saved storage location.
+
+        Shorthand for opening a read-only store with ``open_obstore()`` and streaming it directly.
+
+        Args:
+            location: Saved storage location slug or UUID.
+            path: Bucket-relative object key.
+        """
+        key = object_path(path)
+        return self._chunks(location, key)
+
+    async def _chunks(self, location: str | UUID, key: str) -> AsyncIterator[bytes]:
+        store = await self.open_obstore(location, write=False)
+        async for chunk in iter_store_bytes_async(store, key):
+            yield chunk
+
+    @deprecate_asset_shortcut
     async def download(
         self,
-        asset: "Asset",
+        location: str | UUID,
+        path: str,
         destination: str | PathLike[str],
         *,
-        overwrite: bool = False,
+        overwrite: bool = True,
     ) -> Path:
-        """Atomically download an asset to an exact local file path.
+        """Download an object from a saved storage location to a local file.
+
+        Shorthand for opening a read-only store with ``open_obstore()`` and writing the bytes to disk.
 
         Args:
-            asset: Asset to resolve and download.
-            destination: Exact destination file path. Parent directories are created.
-            overwrite: Replace an existing destination when true; otherwise raise
-                :class:`FileExistsError`.
-
-        Returns:
-            The destination path.
+            location: Saved storage location slug or UUID.
+            path: Bucket-relative object key.
+            destination: Local file path. Missing parent directories are created.
+            overwrite: Replace an existing file atomically. Set ``False`` to raise ``FileExistsError``.
         """
-        destination = Path(destination)
-        if destination.exists() and not overwrite:
-            raise FileExistsError(destination)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
-        try:
-            with temporary.open("xb") as output:
-                async for chunk in self.iter_bytes(asset):
-                    output.write(chunk)
-            if overwrite:
-                temporary.replace(destination)
-            else:
-                os.link(temporary, destination)
-        finally:
-            temporary.unlink(missing_ok=True)
-        return destination
+        key = object_path(path)
+        store = await self.open_obstore(location, write=False)
+        return await download_store_object_async(store, key, destination, overwrite=overwrite)
 
+    @deprecate_asset_shortcut
     async def open_geotiff(
         self,
-        asset: "Asset",
+        location: str | UUID,
+        path: str,
         *,
         prefetch: int = 32768,
         multiplier: float = 2.0,
     ) -> "GeoTIFF":
-        """Open a GeoTIFF without reading pixel data.
+        """Open a GeoTIFF from a saved storage location without reading pixel data.
+
+        Shorthand for opening a read-only store with ``open_obstore()`` and passing it to
+        ``async_geotiff.GeoTIFF.open()``.
 
         Args:
-            asset: GeoTIFF asset to resolve and open.
-            prefetch: Number of bytes initially fetched to parse TIFF metadata.
-            multiplier: Growth factor for subsequent metadata range requests.
-
-        Returns:
-            An async-geotiff ``GeoTIFF`` using the resolved object store.
+            location: Saved storage location slug or UUID.
+            path: Bucket-relative object key.
+            prefetch: Initial bytes to fetch when parsing TIFF metadata.
+            multiplier: Growth factor for follow-up metadata range requests.
         """
-        media_type = (asset.media_type or "").lower()
-        if media_type and not media_type.startswith(("image/tiff", "image/geotiff", "application/geotiff")):
-            raise ValueError(f"asset media type {asset.media_type!r} is not compatible with GeoTIFF")
-        from async_geotiff import GeoTIFF  # noqa: PLC0415
+        key = object_path(path)
+        store = await self.open_obstore(location, write=False)
+        return await open_store_geotiff(store, key, prefetch=prefetch, multiplier=multiplier)
 
-        resolved = self.resolve(asset)
-        return await GeoTIFF.open(
-            resolved.path,
-            store=resolved.store,
-            prefetch=prefetch,
-            multiplier=multiplier,
-        )
+    async def write_bytes(
+        self,
+        location: str | UUID,
+        path: str,
+        data: bytes | bytearray | memoryview,
+        *,
+        content_type: str | None = None,
+        overwrite: bool = True,
+    ) -> None:
+        """Write bytes to a saved storage location.
 
+        Shorthand for opening a writable store with ``open_obstore()`` and calling ``obstore.put_async()``.
 
-def _uri_scheme(href: str) -> str:
-    return urlsplit(href).scheme.lower() or "file"
+        Args:
+            location: Saved storage location slug or UUID.
+            path: Bucket-relative object key.
+            data: Bytes-like payload to write.
+            content_type: ``Content-Type`` header for cloud stores. Ignored on local stores.
+            overwrite: Replace an existing object. Set ``False`` to raise ``AlreadyExistsError``.
+        """
+        import obstore  # noqa: PLC0415
 
+        key = object_path(path)
+        store = await self.open_obstore(location, write=True)
+        attributes, mode = put_args(store, content_type=content_type, overwrite=overwrite)
+        await obstore.put_async(store, key, data, attributes=attributes, mode=mode)
 
-_default_client = Client()
+    async def upload(
+        self,
+        location: str | UUID,
+        path: str,
+        source: str | PathLike[str],
+        *,
+        content_type: str | None = None,
+        overwrite: bool = True,
+    ) -> None:
+        """Upload a local file to a saved storage location.
 
+        Shorthand for opening a writable store with ``open_obstore()`` and calling ``obstore.put_async()``.
 
-async def read_bytes(
-    asset: "Asset",
-    *,
-    max_bytes: int | None = None,
-) -> bytes:
-    """Read an entire asset using the shared default client."""
-    return await _default_client.read_bytes(asset, max_bytes=max_bytes)
+        Args:
+            location: Saved storage location slug or UUID.
+            path: Bucket-relative object key.
+            source: Local file path to upload.
+            content_type: ``Content-Type`` header for cloud stores. Ignored on local stores.
+            overwrite: Replace an existing object. Set ``False`` to raise ``AlreadyExistsError``.
+        """
+        import obstore  # noqa: PLC0415
 
-
-def iter_bytes(asset: "Asset") -> AsyncIterator[bytes]:
-    """Stream an asset using the shared default client."""
-    return _default_client.iter_bytes(asset)
-
-
-async def download(
-    asset: "Asset",
-    destination: str | PathLike[str],
-    *,
-    overwrite: bool = False,
-) -> Path:
-    """Download an asset using the shared default client."""
-    return await _default_client.download(asset, destination, overwrite=overwrite)
-
-
-async def open_geotiff(
-    asset: "Asset",
-    *,
-    prefetch: int = 32768,
-    multiplier: float = 2.0,
-) -> "GeoTIFF":
-    """Open a GeoTIFF using the shared default client."""
-    return await _default_client.open_geotiff(asset, prefetch=prefetch, multiplier=multiplier)
+        key = object_path(path)
+        store = await self.open_obstore(location, write=True)
+        attributes, mode = put_args(store, content_type=content_type, overwrite=overwrite)
+        await obstore.put_async(store, key, Path(source), attributes=attributes, mode=mode)

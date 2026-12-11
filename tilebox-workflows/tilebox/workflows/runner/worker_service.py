@@ -12,13 +12,12 @@ from protobuf.wkt.google.protobuf.empty_pb import Empty
 
 from _tilebox.uuid import uuid_message_to_uuid
 from tilebox.workflows._otel.opentelemetry.proto.logs.v1.logs_pb import LogRecord
-from tilebox.workflows.cache import NoCache
 from tilebox.workflows.client import Client
 from tilebox.workflows.data import Cluster, ComputedTask, FailedTask, Task
 from tilebox.workflows.observability._log_stream import _LogQueue
 from tilebox.workflows.observability._logging import logger
 from tilebox.workflows.observability.logging import initialize_logging
-from tilebox.workflows.runner.executor import LazyStorageLocations, TaskExecutor
+from tilebox.workflows.runner.executor import TaskExecutor
 from tilebox.workflows.runner.runner import Runner
 from tilebox.workflows.task import RunnerContext
 from tilebox.workflows.v1 import core_pb, worker_pb
@@ -139,15 +138,15 @@ class WorkerServiceServicer(WorkerService):
 
         context_type = runner.context or RunnerContext
         runner_context = context_type(tracer)
-        runner_context.storage_locations = LazyStorageLocations(client, runner_context)
 
         self._executor = TaskExecutor(
             runner,
-            runner.cache or NoCache(),
+            runner._legacy_cache,  # noqa: SLF001
             tracer,
             task_logger,
             runner_context,
             cluster.slug if cluster is not None else "",
+            client._task_clients(),  # noqa: SLF001
         )
         logger.debug(
             f"InitializeWorker RPC returning for runner_id={runner_id}, cluster={cluster.slug if cluster is not None else None!r}"
