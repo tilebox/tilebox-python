@@ -55,6 +55,9 @@ class StructuredLogger:
     def bind(self, **attributes: Any) -> "StructuredLogger":
         return StructuredLogger(self._logger, self._attributes | attributes)
 
+    def is_enabled_for(self, level: int) -> bool:
+        return self._logger.isEnabledFor(level)
+
     def log(self, level: int, message: object, /, *args: Any, **attributes: Any) -> None:
         self._log(level, message, args, attributes, exc_info=False)
 

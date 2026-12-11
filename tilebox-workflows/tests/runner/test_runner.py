@@ -1,9 +1,13 @@
 import asyncio
+import gzip
+import logging
 import os
 import re
 import subprocess
 import sys
 import warnings
+from collections.abc import Generator, Iterator, MutableMapping
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,15 +18,19 @@ from uuid import UUID, uuid4
 
 import pytest
 from obstore.store import MemoryStore
+from protobuf.wkt.google.protobuf.duration_pb import Duration
 
 from _tilebox.replay import Record, Replay
+from _tilebox.uuid import uuid_to_uuid_message
 from tilebox.datasets import Client as DatasetsClient
 from tilebox.datasets.aio import Client as AsyncDatasetsClient
 from tilebox.storage import Client as StorageClient
 from tilebox.storage.aio import Client as AsyncStorageClient
 from tilebox.workflows import ExecutionContext, Runner, Task
 from tilebox.workflows.client import Client
+from tilebox.workflows.clusters.client import _ClusterEnvironment
 from tilebox.workflows.data import (
+    Cluster,
     ComputedTask,
     ExecutionStats,
     FailedTask,
@@ -35,12 +43,14 @@ from tilebox.workflows.data import (
 )
 from tilebox.workflows.data import Task as TaskData
 from tilebox.workflows.jobs.client import JobClient
-from tilebox.workflows.observability.tracing import NoopWorkflowTracer
+from tilebox.workflows.observability._logging import internal_logger
+from tilebox.workflows.observability.tracing import NoopWorkflowTracer, WorkflowTracer
 from tilebox.workflows.runner.executor import ExecutionContext as RunnerExecutionContext
 from tilebox.workflows.runner.executor import TaskExecutor
 from tilebox.workflows.runner.task_runner import TaskRunner
 from tilebox.workflows.task import AsyncClients, _TaskClients
 from tilebox.workflows.testing import TestRunner
+from tilebox.workflows.v1 import core_pb, resource_pb, task_pb, workflows_pb
 
 
 @pytest.fixture(autouse=True)
@@ -284,7 +294,9 @@ async def test_runner_with_fibonacci_workflow() -> None:
         job = client.jobs().submit("fibonacci", FibonacciTask(n))
 
     store = MemoryStore()
-    runner = Runner(tasks=[FibonacciTask, SumResultTask], cache=store).connect_to(client)
+    runner = Runner(tasks=[FibonacciTask, SumResultTask], cache=store).connect_to(
+        client, load_cluster_environment=False
+    )
     runner.run_all()
 
     sync_caches, _ = runner._executor.cache_registry.for_job(job.id)
@@ -313,7 +325,7 @@ def test_runner_with_flaky_task() -> None:
         job = client.jobs().submit("flaky-task", FlakyTask())
 
     store = MemoryStore()
-    runner = Runner(tasks=[FlakyTask], cache=store).connect_to(client)
+    runner = Runner(tasks=[FlakyTask], cache=store).connect_to(client, load_cluster_environment=False)
 
     runner.run_all()  # task will fail
     job = job_client.find(job)  # load current job state
@@ -363,7 +375,9 @@ def test_runner_with_workflow_tracking_progress() -> None:
         get_trace_parent_mock.return_value = "00-98b9c13dbc61637ffb36f592a8236088-bc29f6909f0b7c5b-01"
         job = client.jobs().submit("progress-task", ProgressTask(4))
 
-    runner = Runner(tasks=[ProgressTask, ProgressLeafTask], cache=MemoryStore()).connect_to(client)
+    runner = Runner(tasks=[ProgressTask, ProgressLeafTask], cache=MemoryStore()).connect_to(
+        client, load_cluster_environment=False
+    )
 
     runner.run_all()
     job = job_client.find(job)  # load current job state
@@ -499,7 +513,7 @@ def test_runner_optional_subbranch() -> None:
 
     runner = Runner(
         tasks=[OptionalSubbranch, OptionalSubtasks, FailingTask, SucceedingTask], cache=MemoryStore()
-    ).connect_to(client)
+    ).connect_to(client, load_cluster_environment=False)
 
     runner.run_all()
     job = job_client.find(job)  # load current job state
@@ -524,7 +538,9 @@ def test_runner_optional_subtask() -> None:
         get_trace_parent_mock.return_value = "00-154ffe629cc5b746584825bfbb37963d-3ed10512af70309c-01"
         job = client.jobs().submit("optional-subtasks-test", OptionalSubtasks(True))
 
-    runner = Runner(tasks=[OptionalSubtasks, FailingTask, SucceedingTask], cache=MemoryStore()).connect_to(client)
+    runner = Runner(tasks=[OptionalSubtasks, FailingTask, SucceedingTask], cache=MemoryStore()).connect_to(
+        client, load_cluster_environment=False
+    )
 
     runner.run_all()
     job = job_client.find(job)  # load current job state
@@ -536,3 +552,344 @@ def test_runner_optional_subtask() -> None:
     sync_caches, _ = runner._executor.cache_registry.for_job(job.id)
     assert sync_caches["default"]["failing_task"] == b"1"
     assert sync_caches["default"]["succeeding_task"] == b"1"
+
+
+@contextmanager
+def _cluster_env_server(
+    resolved_slug: str,
+    env_vars: list[resource_pb.RunnerEnvironmentVariable],
+    task_class: type[Task],
+    *,
+    pending_tasks: int = 1,
+    include_cluster: bool = True,
+) -> Generator[tuple[Client, list[str], list[str], dict[str, int]], None, None]:
+    """Run a local Connect HTTP/1 server serving GetCluster, GetClusterRunnerEnvironment, and NextTask."""
+    env_requests: list[str] = []
+    rpc_paths: list[str] = []
+    state = {"pending_tasks": pending_tasks}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002, ARG002
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length)
+            if self.headers.get("Content-Encoding") == "gzip":
+                body = gzip.decompress(body)
+            rpc_paths.append(self.path)
+
+            if self.path == "/workflows.v1.WorkflowsService/GetCluster":
+                response_bytes = workflows_pb.Cluster(slug=resolved_slug, display_name="Dev").to_binary()
+            elif self.path == "/workflows.v1.WorkflowsService/GetClusterRunnerEnvironment":
+                req = workflows_pb.GetClusterRunnerEnvironmentRequest.from_binary(body)
+                env_requests.append(req.cluster_slug)
+                cluster_msg = (
+                    workflows_pb.Cluster(
+                        slug=resolved_slug,
+                        display_name="Dev",
+                        deployed_releases=[workflows_pb.Workflow(reference="org/wf", name="wf")],
+                    )
+                    if include_cluster
+                    else None
+                )
+                response_bytes = workflows_pb.GetClusterRunnerEnvironmentResponse(
+                    cluster=cluster_msg,
+                    environment_variables=env_vars,
+                ).to_binary()
+            elif self.path == "/workflows.v1.TaskService/NextTask":
+                req = task_pb.NextTaskRequest.from_binary(body)
+                if req.has_field("computed_task") or state["pending_tasks"] <= 0:
+                    response_bytes = task_pb.NextTaskResponse(
+                        idling=task_pb.IdlingResponse(suggested_idling_duration=Duration(seconds=1))
+                    ).to_binary()
+                else:
+                    state["pending_tasks"] -= 1
+                    task_msg = core_pb.Task(
+                        id=uuid_to_uuid_message(uuid4()),
+                        identifier=core_pb.TaskIdentifier(name=task_class.__name__, version="v0.0"),
+                        input=task_class()._serialize(),
+                        job=core_pb.Job(id=uuid_to_uuid_message(uuid4()), name="env-test"),
+                        lease=core_pb.TaskLease(
+                            lease=Duration(seconds=60), recommended_wait_until_next_extension=Duration(seconds=30)
+                        ),
+                    )
+                    response_bytes = task_pb.NextTaskResponse(next_task=task_msg).to_binary()
+            else:
+                response_bytes = b""
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/proto")
+            self.send_header("Content-Length", str(len(response_bytes)))
+            self.end_headers()
+            self.wfile.write(response_bytes)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with (
+            patch("tilebox.workflows.client.WorkflowTracer", return_value=NoopWorkflowTracer()),
+            patch("tilebox.workflows.client._LeaseRenewer", return_value=MagicMock()),
+        ):
+            client = Client(url=f"http://127.0.0.1:{server.server_port}", token="runner-token", transport="http1")  # noqa: S106
+            yield client, env_requests, rpc_paths, state
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_direct_runner_loads_and_restores_cluster_environment(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    observed_in_context: list[dict[str, str | None]] = []
+    observed_in_task: list[dict[str, str | None]] = []
+
+    def _snapshot() -> dict[str, str | None]:
+        return {
+            key: os.environ.get(key)
+            for key in (
+                "LOCAL_ONLY",
+                "SHARED_VAR",
+                "CLUSTER_ONLY",
+                "PROVIDER_SECRET",
+                "TILEBOX_API_KEY",
+                "TILEBOX_API_URL",
+                "TILEBOX_DEBUG",
+                "PYTHONUNBUFFERED",
+                "TILEBOX_RUNTIME_TOKEN",
+            )
+        }
+
+    class EnvAwareContext(RunnerContext):
+        def __init__(self, tracer: WorkflowTracer | None = None) -> None:
+            super().__init__(tracer)
+            self.init_value = os.environ.get("PROVIDER_SECRET")
+            observed_in_context.append(_snapshot())
+
+    class InspectEnvTask(Task):
+        def execute(self, context: ExecutionContext) -> None:
+            assert isinstance(context.runner_context, EnvAwareContext)
+            assert context.runner_context.init_value == "top-secret-v1"
+            observed_in_task.append(_snapshot())
+
+    host_env = {
+        "LOCAL_ONLY": "keep-local",
+        "SHARED_VAR": "local-value",
+        "TILEBOX_API_KEY": "host-api-key",
+        "TILEBOX_API_URL": "https://host.example",
+        "TILEBOX_DEBUG": "false",
+    }
+    for key, val in host_env.items():
+        monkeypatch.setenv(key, val)
+    for key in ("CLUSTER_ONLY", "PROVIDER_SECRET", "PYTHONUNBUFFERED", "TILEBOX_RUNTIME_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    restored_expected = {
+        **host_env,
+        "CLUSTER_ONLY": None,
+        "PROVIDER_SECRET": None,
+        "PYTHONUNBUFFERED": None,
+        "TILEBOX_RUNTIME_TOKEN": None,
+    }
+
+    env_vars = [
+        resource_pb.RunnerEnvironmentVariable(name="SHARED_VAR", value="cluster-v1", is_secret=False),
+        resource_pb.RunnerEnvironmentVariable(name="CLUSTER_ONLY", value="from-cluster", is_secret=False),
+        resource_pb.RunnerEnvironmentVariable(name="PROVIDER_SECRET", value="top-secret-v1", is_secret=True),
+        resource_pb.RunnerEnvironmentVariable(name="TILEBOX_API_KEY", value="injected-api-key", is_secret=True),
+        resource_pb.RunnerEnvironmentVariable(name="TILEBOX_API_URL", value="https://evil.invalid", is_secret=False),
+        resource_pb.RunnerEnvironmentVariable(name="tilebox_debug", value="1", is_secret=False),
+        resource_pb.RunnerEnvironmentVariable(name="PYTHONUNBUFFERED", value="0", is_secret=False),
+        resource_pb.RunnerEnvironmentVariable(
+            name="TILEBOX_RUNTIME_TOKEN", value="injected-runtime-tok", is_secret=True
+        ),
+    ]
+
+    caplog.set_level(logging.DEBUG, logger=internal_logger.name)
+    with _cluster_env_server("resolved-default-slug", env_vars, InspectEnvTask, pending_tasks=1) as (
+        client,
+        env_requests,
+        rpc_paths,
+        state,
+    ):
+        task_runner = Runner(tasks=[InspectEnvTask], context=EnvAwareContext).connect_to(client)
+
+        assert env_requests == [""]
+        assert "/workflows.v1.WorkflowsService/GetCluster" not in rpc_paths
+        assert _snapshot() == restored_expected
+        assert task_runner._cluster_environment is not None
+        assert task_runner._cluster_environment.cluster.deployed_workflows == []
+        assert "top-secret-v1" not in repr(task_runner._cluster_environment)
+
+        task_runner.run_all()
+        assert env_requests == [""]
+        assert _snapshot() == restored_expected
+
+        # A second run_all() reuses the saved snapshot offline; client.runner() shares the same default behavior.
+        state["pending_tasks"] = 1
+        task_runner.run_all()
+        assert env_requests == [""]
+        assert _snapshot() == restored_expected
+
+        state["pending_tasks"] = 1
+        client.runner(tasks=[InspectEnvTask], context=EnvAwareContext).run_all()
+        assert env_requests == ["", ""]
+        assert _snapshot() == restored_expected
+
+    active_expected = {
+        **restored_expected,
+        "SHARED_VAR": "cluster-v1",
+        "CLUSTER_ONLY": "from-cluster",
+        "PROVIDER_SECRET": "top-secret-v1",
+    }
+    assert observed_in_context == [active_expected, active_expected]
+    assert observed_in_task == [active_expected, active_expected, active_expected]
+
+    rendered_logs = " ".join(f"{record.getMessage()} {record.__dict__}" for record in caplog.records)
+    for forbidden in ("top-secret-v1", "injected-api-key", "https://evil.invalid", "injected-runtime-tok"):
+        assert forbidden not in rendered_logs
+    skipped_warnings = [r for r in caplog.records if "Skipped protected environment variable" in r.getMessage()]
+    # Once per connected runner (not repeated across RunnerContext init and multiple run_all calls).
+    assert len(skipped_warnings) == 2
+
+
+def test_direct_runner_restores_env_when_custom_context_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SHARED_VAR", "before-error")
+    monkeypatch.delenv("CLUSTER_ONLY", raising=False)
+    seen_during_init: list[tuple[str | None, str | None]] = []
+
+    class FailingContext(RunnerContext):
+        def __init__(self, tracer: WorkflowTracer | None = None) -> None:
+            super().__init__(tracer)
+            seen_during_init.append((os.environ.get("SHARED_VAR"), os.environ.get("CLUSTER_ONLY")))
+            raise RuntimeError("boom during context init")
+
+    env_vars = [
+        resource_pb.RunnerEnvironmentVariable(name="SHARED_VAR", value="from-cluster", is_secret=False),
+        resource_pb.RunnerEnvironmentVariable(name="CLUSTER_ONLY", value="temp-value", is_secret=False),
+    ]
+    with (
+        _cluster_env_server("dev", env_vars, Task, pending_tasks=0) as (client, _, _, _),
+        pytest.raises(RuntimeError, match="boom during context init"),
+    ):
+        Runner(context=FailingContext).connect_to(client, cluster="dev")
+
+    assert seen_during_init == [("from-cluster", "temp-value")]
+    assert os.environ["SHARED_VAR"] == "before-error"
+    assert "CLUSTER_ONLY" not in os.environ
+
+
+def test_direct_runner_opt_out_skips_cluster_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    observed_in_context: list[str | None] = []
+    observed_in_task: list[str | None] = []
+
+    class NoEnvContext(RunnerContext):
+        def __init__(self, tracer: WorkflowTracer | None = None) -> None:
+            super().__init__(tracer)
+            observed_in_context.append(os.environ.get("CLUSTER_ONLY"))
+
+    class ReadVarTask(Task):
+        def execute(self, context: ExecutionContext) -> None:  # noqa: ARG002
+            observed_in_task.append(os.environ.get("CLUSTER_ONLY"))
+
+    monkeypatch.delenv("CLUSTER_ONLY", raising=False)
+    env_vars = [resource_pb.RunnerEnvironmentVariable(name="CLUSTER_ONLY", value="should-not-load", is_secret=False)]
+
+    with _cluster_env_server("dev", env_vars, ReadVarTask, pending_tasks=1) as (
+        client,
+        env_requests,
+        rpc_paths,
+        state,
+    ):
+        Runner(tasks=[ReadVarTask], context=NoEnvContext).connect_to(
+            client, cluster="dev", load_cluster_environment=False
+        ).run_all()
+        state["pending_tasks"] = 1
+        client.runner(
+            cluster="dev", tasks=[ReadVarTask], context=NoEnvContext, load_cluster_environment=False
+        ).run_all()
+
+    assert env_requests == []
+    assert "/workflows.v1.WorkflowsService/GetClusterRunnerEnvironment" not in rpc_paths
+    assert observed_in_context == [None, None]
+    assert observed_in_task == [None, None]
+    assert "CLUSTER_ONLY" not in os.environ
+
+
+def test_direct_runner_run_forever_applies_and_restores_on_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SHARED_VAR", "before-interrupt")
+    monkeypatch.delenv("TEMP_SECRET", raising=False)
+    seen_during_run: list[tuple[str | None, str | None]] = []
+
+    def _interrupt_after_checking_env(*_args: object, **_kwargs: object) -> None:
+        seen_during_run.append((os.environ.get("SHARED_VAR"), os.environ.get("TEMP_SECRET")))
+        raise KeyboardInterrupt
+
+    service = MagicMock()
+    service.next_task.side_effect = _interrupt_after_checking_env
+    cluster_environment = _ClusterEnvironment(
+        Cluster(slug="dev", display_name="Dev", deletable=False),
+        {"SHARED_VAR": "from-cluster", "TEMP_SECRET": "secret-val"},
+    )
+
+    runner = TaskRunner(
+        service,
+        "dev",
+        Runner(),
+        NoopWorkflowTracer(),
+        MagicMock(),
+        RunnerContext(NoopWorkflowTracer()),
+        MagicMock(),
+        MagicMock(),
+        clients=MagicMock(),
+        cluster_environment=cluster_environment,
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        runner.run_forever()
+
+    assert seen_during_run == [("from-cluster", "secret-val")]
+    assert os.environ["SHARED_VAR"] == "before-interrupt"
+    assert "TEMP_SECRET" not in os.environ
+
+
+def test_cluster_environment_missing_cluster_and_windows_case_collision(monkeypatch: pytest.MonkeyPatch) -> None:
+    with (
+        _cluster_env_server("dev", [], Task, pending_tasks=0, include_cluster=False) as (client, _, _, _),
+        pytest.raises(ValueError, match="missing cluster metadata"),
+    ):
+        Runner().connect_to(client, cluster="dev")
+
+    class _WindowsEnviron(MutableMapping[str, str]):
+        def __init__(self, initial: dict[str, str]) -> None:
+            self._data = {key.upper(): value for key, value in initial.items()}
+
+        def __getitem__(self, key: str) -> str:
+            return self._data[key.upper()]
+
+        def __setitem__(self, key: str, value: str) -> None:
+            self._data[key.upper()] = value
+
+        def __delitem__(self, key: str) -> None:
+            del self._data[key.upper()]
+
+        def __iter__(self) -> Iterator[str]:
+            return iter(self._data)
+
+        def __len__(self) -> int:
+            return len(self._data)
+
+    fake_environ = _WindowsEnviron({"HOST_ONLY": "keep", "SHARED": "host-val"})
+    monkeypatch.setattr(os, "environ", fake_environ)
+    monkeypatch.setattr(os, "name", "nt")
+
+    env = _ClusterEnvironment(
+        Cluster(slug="dev", display_name="Dev", deletable=False),
+        {"custom_var": "val1", "CUSTOM_VAR": "val2", "shared": "cluster1", "SHARED": "cluster2"},
+    )
+    with env.apply():
+        assert fake_environ["CUSTOM_VAR"] == "val2"
+        assert fake_environ["SHARED"] == "cluster2"
+
+    assert dict(fake_environ) == {"HOST_ONLY": "keep", "SHARED": "host-val"}

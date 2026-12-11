@@ -2,7 +2,7 @@ import random
 import signal
 import threading
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import timedelta
 from multiprocessing import get_context
 from multiprocessing.context import SpawnProcess
@@ -11,7 +11,7 @@ from queue import Empty
 from threading import Event
 from time import sleep
 from types import FrameType, TracebackType
-from typing import Any, Self, TypeAlias, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeAlias, TypeVar
 from uuid import UUID
 
 from tenacity import retry, retry_if_exception_type, stop_when_event_set, wait_random_exponential
@@ -28,6 +28,9 @@ from tilebox.workflows.runner.runner import Runner
 from tilebox.workflows.runner.task_service import TaskService
 from tilebox.workflows.task import RunnerContext, _TaskClients
 from tilebox.workflows.task import Task as TaskInstance
+
+if TYPE_CHECKING:
+    from tilebox.workflows.clusters.client import _ClusterEnvironment
 
 __all__ = ["ExecutionContext", "PollingTaskRunner", "TaskRunner"]
 
@@ -418,8 +421,12 @@ class TaskRunner:
         task_logger: StructuredLogger,
         runner_logger: StructuredLogger,
         clients: _TaskClients,
+        *,
+        cluster_environment: "_ClusterEnvironment | None" = None,
     ) -> None:
         self._runner = runner
+        self._runner_logger = runner_logger
+        self._cluster_environment = cluster_environment
         self._executor = TaskExecutor(
             runner,
             runner._legacy_cache,  # noqa: SLF001
@@ -449,17 +456,28 @@ class TaskRunner:
         """
         self._runner.register(task)
 
+    def _environment_scope(self) -> AbstractContextManager[None]:
+        if self._cluster_environment is None:
+            return nullcontext()
+        return self._cluster_environment.apply(self._runner_logger)
+
     def run_forever(self) -> None:
         """
         Run the task runner forever. This will poll for new tasks and execute them as they come in.
         If no tasks are available, it will sleep for a short time and then try again.
         """
-        with _GracefulShutdown(_SHUTDOWN_GRACE_PERIOD, self._polling_runner) as shutdown_context:
+        with (
+            self._environment_scope(),
+            _GracefulShutdown(_SHUTDOWN_GRACE_PERIOD, self._polling_runner) as shutdown_context,
+        ):
             self._polling_runner.run_forever(shutdown_context)
 
     def run_all(self) -> None:
         """
         Run the task runner and execute all tasks, until there are no more tasks available.
         """
-        with _GracefulShutdown(_SHUTDOWN_GRACE_PERIOD, self._polling_runner) as shutdown_context:
+        with (
+            self._environment_scope(),
+            _GracefulShutdown(_SHUTDOWN_GRACE_PERIOD, self._polling_runner) as shutdown_context,
+        ):
             self._polling_runner.run_all(shutdown_context)
