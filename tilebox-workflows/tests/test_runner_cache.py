@@ -124,7 +124,7 @@ def test_cache_config_validation_and_normalization() -> None:
     loc_id = uuid4()
 
     runner_slug = Runner(cache="results")
-    assert runner_slug.caches == {"default": Cache("results", prefix="jobs", codec="msgspec")}
+    assert runner_slug.caches == {"default": Cache("results", prefix="cache", codec="msgspec")}
     assert runner_slug.cache == Cache("results")
 
     runner_uuid = Runner(cache=loc_id)
@@ -289,7 +289,7 @@ def test_default_reader_rejects_cloudpickle_and_arbitrary_blobs(
         pickled_views["default"]["json_entry"]
 
     # Raw unframed bytes placed directly in entries/ must also be rejected.
-    obstore.put(store, f"jobs/20261203/{job_id}/default/entries/rogue", pickle.dumps({"evil": True}))
+    obstore.put(store, f"cache/20261203/{job_id}/default/entries/rogue", pickle.dumps({"evil": True}))
     with pytest.raises(ValueError, match="codec 'msgspec'"):
         msgspec_views["default"]["rogue"]
 
@@ -305,7 +305,7 @@ def test_cloudpickle_fast_paths_raw_bytes(monkeypatch: pytest.MonkeyPatch, tmp_p
     pickled_views["default"]["tile.tif"] = payload
     assert pickled_views["default"].get("tile.tif", type=bytes) == payload
 
-    raw_stored = bytes(obstore.get(store, f"jobs/20261203/{job_id}/default/entries/tile.tif").bytes())
+    raw_stored = bytes(obstore.get(store, f"cache/20261203/{job_id}/default/entries/tile.tif").bytes())
     assert raw_stored == b"\x01B" + payload
 
 
@@ -381,7 +381,7 @@ def test_custom_codec_roundtrip_and_type_check(tmp_path: Path) -> None:
     cache = sync_views["default"]
 
     cache["payload"] = {"nums": [1, 2, 3]}
-    raw = bytes(obstore.get(store, f"jobs/20261203/{job_id}/default/entries/payload").bytes())
+    raw = bytes(obstore.get(store, f"cache/20261203/{job_id}/default/entries/payload").bytes())
     assert raw == msgspec.json.encode({"nums": [1, 2, 3]})[::-1]
     assert cache.get("payload", type=dict[str, list[int]]) == {"nums": [1, 2, 3]}
     with pytest.raises(msgspec.ValidationError):
@@ -410,8 +410,8 @@ def test_date_partitioned_key_layout_and_groups(tmp_path: Path) -> None:
     rootless["item"] = "ok"
 
     # Physical paths on disk match <prefix>/YYYYMMDD/<job-id>/<cache-name>/entries/...
-    assert (tmp_path / "jobs" / "20261203" / str(job_id) / "default" / "entries" / "top").is_file()
-    assert (tmp_path / "jobs" / "20261203" / str(job_id) / "default" / "entries" / "scene" / "summary").is_file()
+    assert (tmp_path / "cache" / "20261203" / str(job_id) / "default" / "entries" / "top").is_file()
+    assert (tmp_path / "cache" / "20261203" / str(job_id) / "default" / "entries" / "scene" / "summary").is_file()
     assert (tmp_path / "20261203" / str(job_id) / "rootless" / "entries" / "item").is_file()
 
     # Exact lookup vs group listing
@@ -457,7 +457,7 @@ def test_date_overflow_and_key_validation(tmp_path: Path) -> None:
     overflow_id = UUID(int=(0xFFFFFFFFFFFF << 80) | 1)
     overflow_views, _, _ = _views_for_job({"default": Cache(store)}, overflow_id)
     overflow_views["default"]["k"] = 1
-    assert (tmp_path / "jobs" / "00000000" / str(overflow_id) / "default" / "entries" / "k").is_file()
+    assert (tmp_path / "cache" / "00000000" / str(overflow_id) / "default" / "entries" / "k").is_file()
 
     # Key & group validation prevents path traversal
     cache = overflow_views["default"]
@@ -486,7 +486,7 @@ def test_open_store_raw_isolation_local_and_memory(tmp_path: Path) -> None:
     assert bytes(obstore.get(raw1, "scene/weather.zarr/0.0").bytes()) == b"chunk-data"
     assert obstore.open_reader(raw1, "scene/weather.zarr/0.0").read() == b"chunk-data"
     assert (
-        tmp_path / "jobs" / "20261203" / str(job1) / "default" / "raw" / "scene" / "weather.zarr" / "0.0"
+        tmp_path / "cache" / "20261203" / str(job1) / "default" / "raw" / "scene" / "weather.zarr" / "0.0"
     ).read_bytes() == b"chunk-data"
 
     # Raw files never leak into entries listing; entries never leak into raw listing
@@ -495,7 +495,7 @@ def test_open_store_raw_isolation_local_and_memory(tmp_path: Path) -> None:
     assert [obj["path"] for batch in obstore.list(raw1) for obj in batch] == ["scene/weather.zarr/0.0"]
 
     obstore.delete(raw1, "scene/weather.zarr/0.0")
-    assert not (tmp_path / "jobs" / "20261203" / str(job1) / "default" / "raw" / "scene").exists()
+    assert not (tmp_path / "cache" / "20261203" / str(job1) / "default" / "raw" / "scene").exists()
     j1_sync["default"]["nested/key"] = 1
     del j1_sync["default"]["nested/key"]
     assert list(j1_sync["default"].groups()) == []
@@ -834,10 +834,10 @@ def test_storage_location_lazy_open_write_access_renewal_and_worker_server(  # n
     assert renew_auth == "Bearer worker-secret-token"
 
     # Exact date-partitioned S3 object paths for entries and prefixed raw store
-    assert f"/cache-bucket/jobs/20261203/{job.id}/default/entries/a" in s3_objects
-    assert f"/cache-bucket/jobs/20261203/{job.id}/default/entries/b" in s3_objects
-    assert s3_objects[f"/cache-bucket/jobs/20261203/{job.id}/default/raw/a.bin"] == b"a"
-    assert s3_objects[f"/cache-bucket/jobs/20261203/{job.id}/default/raw/b.bin"] == b"b"
+    assert f"/cache-bucket/cache/20261203/{job.id}/default/entries/a" in s3_objects
+    assert f"/cache-bucket/cache/20261203/{job.id}/default/entries/b" in s3_objects
+    assert s3_objects[f"/cache-bucket/cache/20261203/{job.id}/default/raw/a.bin"] == b"a"
+    assert s3_objects[f"/cache-bucket/cache/20261203/{job.id}/default/raw/b.bin"] == b"b"
 
     # Renewed credentials appeared on the wire
     assert any("Credential=ak-renewed/" in auth for _, _, auth in s3_auth_headers)

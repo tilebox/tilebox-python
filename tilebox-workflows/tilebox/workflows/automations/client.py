@@ -27,22 +27,26 @@ class AutomationClient:
         self._workflow_service = workflow_service
 
     def all(self) -> list[AutomationPrototype]:
-        """List all registered automations.
+        """List all registered automations in the current account.
 
         Returns:
-            A list of all registered automations.
+            All configured `AutomationPrototype` records.
         """
         response = self._service.list_automations(Empty())
         return [AutomationPrototype.from_message(automation) for automation in response.automations]
 
     def find(self, automation_id: UUID | str) -> AutomationPrototype:
-        """Find an automation by id.
+        """Fetch a single automation by ID.
 
         Args:
-            automation_id: The id of the automation to find.
+            automation_id: UUID of the automation to look up.
 
         Returns:
-            The automation for the given automation_id.
+            Matching `AutomationPrototype`.
+
+        Raises:
+            ValueError: If `automation_id` is a string that is not a valid UUID.
+            NotFoundError: If no automation matches `automation_id`.
         """
         if isinstance(automation_id, str):
             automation_id = UUID(automation_id)
@@ -58,18 +62,22 @@ class AutomationClient:
         *,
         workflow: WorkflowReferenceLike | None = None,
     ) -> AutomationPrototype:
-        """Create a new automation that is triggered by cron schedules.
+        """Create an automation that submits `task` on one or more cron schedules.
 
         Args:
-            name: The name of the automation to create.
-            task: The task to run.
-            cron_schedules: The cron schedules to trigger the task.
-            cluster: The cluster to run the task on. If not provided, the default cluster will be used.
-            max_retries: The maximum number of retries for the task in case of failure. Defaults to 0.
-            workflow: Workflow reference or object to scope the prototype to. Omission leaves it unscoped.
+            name: Display name for the automation.
+            task: `CronTask` prototype whose arguments are serialized and replayed on each trigger.
+            cron_schedules: One cron expression string or a nonempty list of cron expressions.
+            cluster: Target cluster or slug for triggered jobs. Uses the default cluster when `None`.
+            max_retries: Maximum retry attempts for the triggered root task after failure.
+            workflow: Workflow reference or `Workflow` object to scope the task prototype to.
+                When `None`, leaves the prototype unscoped.
 
         Returns:
-            The created automation.
+            Created `AutomationPrototype` including assigned IDs and trigger definitions.
+
+        Raises:
+            ValueError: If `cron_schedules` is empty.
         """
         if isinstance(cron_schedules, str):
             cron_schedules = [cron_schedules]
@@ -104,18 +112,22 @@ class AutomationClient:
         *,
         workflow: WorkflowReferenceLike | None = None,
     ) -> AutomationPrototype:
-        """Create a new automation that is triggered by an object being added to a storage location.
+        """Create an automation that submits `task` when matching objects arrive in storage.
 
         Args:
-            name: The name of the automation to create.
-            task: The task to run.
-            triggers: Tuples of storage location slug and glob pattern to trigger the task.
-            cluster: The cluster to run the task on. If not provided, the default cluster will be used.
-            max_retries: The maximum number of retries for the task in case of failure. Defaults to 0.
-            workflow: Workflow reference or object to scope the prototype to. Omission leaves it unscoped.
+            name: Display name for the automation.
+            task: `StorageEventTask` prototype whose arguments are serialized and replayed on each event.
+            triggers: One `(storage_location_slug, glob_pattern)` tuple or a nonempty list of tuples.
+            cluster: Target cluster or slug for triggered jobs. Uses the default cluster when `None`.
+            max_retries: Maximum retry attempts for the triggered root task after failure.
+            workflow: Workflow reference or `Workflow` object to scope the task prototype to.
+                When `None`, leaves the prototype unscoped.
 
         Returns:
-            The created automation.
+            Created `AutomationPrototype` including assigned IDs and storage triggers.
+
+        Raises:
+            ValueError: If `triggers` is empty.
         """
         if not isinstance(triggers, list):
             triggers = [triggers]
@@ -144,11 +156,15 @@ class AutomationClient:
         return AutomationPrototype.from_message(self._service.create_automation(automation.to_message()))
 
     def delete(self, automation_or_id: AutomationPrototype | UUID | str, cancel_jobs: bool = False) -> None:
-        """Delete an automation by id.
+        """Delete an automation so it no longer triggers future jobs.
 
         Args:
-            automation_or_id: The id of the automation to delete or the automation object itself.
-            cancel_jobs: Whether to cancel all currently queued or running jobs of the automation. Defaults to False.
+            automation_or_id: `AutomationPrototype`, automation UUID, or UUID string to delete.
+            cancel_jobs: When `True`, cancels all queued and running jobs created by this automation.
+                When `False`, existing jobs continue running.
+
+        Raises:
+            ValueError: If `automation_or_id` is a string that is not a valid UUID.
         """
         if isinstance(automation_or_id, str):
             automation_id = UUID(automation_or_id)

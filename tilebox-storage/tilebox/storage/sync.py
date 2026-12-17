@@ -58,7 +58,16 @@ class _BlockingCredentials:
 
 
 class AssetClient(AssetResolver):
-    """Resolve and read dataset assets synchronously."""
+    """Resolve and read dataset assets synchronously across STAC and `tbx://` locations.
+
+    Normally accessed through `client.assets` rather than constructed directly.
+
+    Args:
+        open_location: Callback that opens a read-only `ObjectStore` for a `tbx://` location slug.
+        policy: Scheme preference order used when an asset exposes multiple locations.
+            Defaults to `AssetAccessPolicy()`.
+        s3_credentials: S3 credential providers keyed by STAC authentication scheme name.
+    """
 
     def __init__(
         self,
@@ -76,19 +85,22 @@ class AssetClient(AssetResolver):
         return super()._store_for(spec)
 
     def resolve(self, asset: "Asset") -> ResolvedAsset:
-        """Select a supported asset location and return its object store and path.
+        """Select the highest-priority readable location for `asset` and return its store and key.
 
-        External STAC locations are resolved offline. ``tbx://`` locations open a
-        cached read-only session for the referenced Tilebox storage location.
+        Evaluates `asset.primary` and `asset.alternates` in the scheme order defined by
+        `AssetAccessPolicy.preferred_schemes` (`tbx`, `file`, `s3`, `gs`, `gcs`, `az`, `azure`,
+        `abfs`, `abfss`, `https`, `http`, then unlisted schemes) and returns the first candidate
+        that resolves cleanly. External STAC locations resolve offline; `tbx://` locations open
+        a cached read-only session for the referenced Tilebox storage location.
 
         Args:
             asset: Dataset asset with a primary location and optional alternates.
 
         Returns:
-            The selected location, its object store, and the path within that store.
+            `ResolvedAsset` pairing the chosen location with an open `ObjectStore` and object path.
 
         Raises:
-            ValueError: If no location can be opened with the configured backends and credentials.
+            ValueError: If no candidate location can be opened with the configured backends and credentials.
         """
         rejected = []
         for label, location in self._ordered_candidates(asset):
@@ -103,46 +115,70 @@ class AssetClient(AssetResolver):
         raise ValueError(f"unable to resolve asset {asset.key!r}: {details}")
 
     def read_bytes(self, asset: "Asset", *, max_bytes: int | None = None) -> bytes:
-        """Read a dataset asset into memory as bytes.
+        """Resolve `asset` and read its full contents into memory.
 
         Args:
             asset: Dataset asset to read.
-            max_bytes: Raise ``ValueError`` if the asset exceeds this size.
+            max_bytes: Maximum allowed byte count. Checked against object metadata when available
+                and enforced while streaming chunks.
+
+        Returns:
+            Raw bytes of the asset.
+
+        Raises:
+            ValueError: If `asset` cannot be resolved or its size exceeds `max_bytes`.
         """
         resolved = self.resolve(asset)
         return read_store_bytes(resolved.store, resolved.path, max_bytes=max_bytes)
 
     def iter_bytes(self, asset: "Asset") -> Iterator[bytes]:
-        """Yield a dataset asset's bytes in chunks.
+        """Resolve `asset` and stream its bytes in chunks.
 
         Args:
             asset: Dataset asset to stream.
+
+        Yields:
+            Consecutive byte chunks from the underlying object store.
+
+        Raises:
+            ValueError: If `asset` cannot be resolved.
         """
         resolved = self.resolve(asset)
         return iter_store_bytes(resolved.store, resolved.path)
 
     def download(self, asset: "Asset", destination: str | PathLike[str], *, overwrite: bool = True) -> Path:
-        """Download a dataset asset to a local file.
+        """Resolve `asset` and download it atomically to a local file.
+
+        Writes to a temporary file alongside `destination` and replaces `destination` on completion,
+        creating missing parent directories automatically.
 
         Args:
             asset: Dataset asset to download.
-            destination: Local file path. Missing parent directories are created.
-            overwrite: Replace an existing file atomically. Set ``False`` to raise ``FileExistsError``.
+            destination: Local file path to write to.
+            overwrite: When `True`, replaces an existing file atomically. When `False`, fails if
+                `destination` already exists.
+
+        Returns:
+            `Path` to the downloaded file.
+
+        Raises:
+            FileExistsError: If `overwrite` is `False` and `destination` already exists.
+            ValueError: If `asset` cannot be resolved.
         """
         resolved = self.resolve(asset)
         return download_store_object(resolved.store, resolved.path, destination, overwrite=overwrite)
 
 
 class Client:
-    """Access saved Tilebox storage locations and read dataset assets via ``client.assets``.
+    """Synchronous client for saved Tilebox storage locations and dataset assets (`client.assets`).
 
     Args:
-        url: Tilebox API URL. Defaults to `TILEBOX_API_URL` or `https://api.tilebox.com`.
-        token: Tilebox API key. Defaults to `TILEBOX_API_KEY`.
-        transport: Protocol for Tilebox API calls: `http2` (default), `http1`, or `grpc`.
-        interceptors: Connect interceptors for Tilebox API calls.
-        policy: Preference order for choosing between an asset's locations.
-        s3_credentials: S3 credential providers keyed by asset authentication scheme name.
+        url: Tilebox API base URL. Defaults to `TILEBOX_API_URL` or `"https://api.tilebox.com"`.
+        token: Tilebox API key. Defaults to `TILEBOX_API_KEY` from the environment.
+        transport: Connect transport protocol: `"http2"` (default), `"http1"`, or legacy alias `"grpc"`.
+        interceptors: Connect interceptors applied to every storage API RPC.
+        policy: Scheme preference order used by `client.assets` when selecting an asset location.
+        s3_credentials: S3 credential providers keyed by STAC authentication scheme name.
     """
 
     def __init__(  # noqa: PLR0913
@@ -174,15 +210,26 @@ class Client:
         return self._assets
 
     def locations(self) -> list[StorageLocation]:
-        """List the saved storage locations visible to the caller."""
+        """List all saved storage locations visible to the current credentials.
+
+        Returns:
+            Configured `StorageLocation` entries without stored credentials.
+        """
         response = self._service.list_storage_locations(Empty())
         return [StorageLocation.from_message(item) for item in response.locations]
 
     def location(self, slug: str | UUID) -> StorageLocation:
-        """Fetch metadata for a saved storage location.
+        """Fetch metadata for a single saved storage location.
 
         Args:
-            slug: The location's slug as a string, or its ID as a UUID.
+            slug: Storage location slug (1-100 letters, digits, or hyphens) or UUID.
+
+        Returns:
+            `StorageLocation` metadata without stored credentials.
+
+        Raises:
+            ValueError: If `slug` is a string that does not match the slug format.
+            NotFoundError: If no accessible storage location matches `slug`.
         """
         request = (
             pb.GetStorageLocationRequest(id=must_uuid_to_uuid_message(slug))
@@ -194,12 +241,19 @@ class Client:
     def list_events(
         self, slug: str, *, limit: int = 100, starting_after: StorageSubscriptionEvent | UUID | None = None
     ) -> list[StorageSubscriptionEvent]:
-        """List a location's subscription events, newest first.
+        """List object subscription events recorded for a storage location, newest first.
 
         Args:
-            slug: The storage location's slug.
-            limit: Maximum number of events to return, from 1 to 100. Defaults to 100.
-            starting_after: Last event from the previous list, or its UUID. Omit to start at the newest event.
+            slug: Storage location slug.
+            limit: Maximum number of events to return, from 1 to 100.
+            starting_after: Cursor event or event UUID from the previous page. Omit to start
+                at the most recent event.
+
+        Returns:
+            Up to `limit` `StorageSubscriptionEvent` entries ordered from newest to oldest.
+
+        Raises:
+            ValueError: If `limit` is outside `1..100`.
         """
         if not 1 <= limit <= 100:
             raise ValueError("limit must be between 1 and 100")
@@ -211,14 +265,19 @@ class Client:
         return [StorageSubscriptionEvent.from_message(event) for event in response.events]
 
     def open_obstore(self, slug: str | UUID, *, write: bool | None = None) -> "ObjectStore":
-        """Open a saved storage location as an obstore store.
+        """Open a saved storage location as a cached `obstore` `ObjectStore`.
 
-        Stores are cached on this client per ``(slug, write)`` and renew delegated credentials automatically.
+        Caches one store per `(slug, write)` pair on this client and automatically renews
+        delegated credentials before expiry.
 
         Args:
             slug: Saved storage location slug or UUID.
-            write: ``None`` uses the backend default, ``True`` requires read-write access, and ``False`` requests
-                read-only access. Only affects delegated credentials.
+            write: Access mode for delegated credentials. `None` (default) uses the location's
+                server-side default mode, `True` requires read-write access, and `False` requests
+                read-only access.
+
+        Returns:
+            Authenticated `obstore` `ObjectStore` rooted at the storage location's bucket.
         """
         # Imported inline so constructing Client does not eagerly import obstore.
         from tilebox.storage.location_stores import renewal_request, session_request, session_store  # noqa: PLC0415
@@ -242,27 +301,40 @@ class Client:
 
     @deprecate_asset_shortcut
     def read_bytes(self, location: str | UUID, path: str, *, max_bytes: int | None = None) -> bytes:
-        """Read an object from a saved storage location into memory as bytes.
+        """Read an object from a saved storage location into memory.
 
-        Shorthand for opening a read-only store with ``open_obstore()`` and reading it directly.
+        Opens a cached read-only store via `open_obstore(location, write=False)` and reads `path`.
 
         Args:
             location: Saved storage location slug or UUID.
-            path: Bucket-relative object key.
-            max_bytes: Raise ``ValueError`` if the object exceeds this size.
+            path: Bucket-relative object key without a leading slash or `..` segments.
+            max_bytes: Maximum allowed byte count. Checked against object metadata when available
+                and enforced while streaming chunks.
+
+        Returns:
+            Raw bytes of the object.
+
+        Raises:
+            ValueError: If `path` is not a valid bucket-relative key or the object exceeds `max_bytes`.
         """
         key = object_path(path)
         return read_store_bytes(self.open_obstore(location, write=False), key, max_bytes=max_bytes)
 
     @deprecate_asset_shortcut
     def iter_bytes(self, location: str | UUID, path: str) -> Iterator[bytes]:
-        """Yield an object's bytes in chunks from a saved storage location.
+        """Stream an object's bytes in chunks from a saved storage location.
 
-        Shorthand for opening a read-only store with ``open_obstore()`` and streaming it directly.
+        Opens a cached read-only store via `open_obstore(location, write=False)` and streams `path`.
 
         Args:
             location: Saved storage location slug or UUID.
-            path: Bucket-relative object key.
+            path: Bucket-relative object key without a leading slash or `..` segments.
+
+        Yields:
+            Consecutive byte chunks from the object.
+
+        Raises:
+            ValueError: If `path` is not a valid bucket-relative key.
         """
         key = object_path(path)
         return iter_store_bytes(self.open_obstore(location, write=False), key)
@@ -276,15 +348,24 @@ class Client:
         *,
         overwrite: bool = True,
     ) -> Path:
-        """Download an object from a saved storage location to a local file.
+        """Download an object from a saved storage location atomically to a local file.
 
-        Shorthand for opening a read-only store with ``open_obstore()`` and writing the bytes to disk.
+        Opens a cached read-only store via `open_obstore(location, write=False)`, writes to a
+        temporary sibling file, and moves it into place on completion, creating missing parent directories.
 
         Args:
             location: Saved storage location slug or UUID.
-            path: Bucket-relative object key.
-            destination: Local file path. Missing parent directories are created.
-            overwrite: Replace an existing file atomically. Set ``False`` to raise ``FileExistsError``.
+            path: Bucket-relative object key without a leading slash or `..` segments.
+            destination: Local file path to write to.
+            overwrite: When `True`, replaces an existing file atomically. When `False`, fails if
+                `destination` already exists.
+
+        Returns:
+            `Path` to the downloaded file.
+
+        Raises:
+            FileExistsError: If `overwrite` is `False` and `destination` already exists.
+            ValueError: If `path` is not a valid bucket-relative key.
         """
         key = object_path(path)
         return download_store_object(self.open_obstore(location, write=False), key, destination, overwrite=overwrite)
@@ -298,16 +379,20 @@ class Client:
         content_type: str | None = None,
         overwrite: bool = True,
     ) -> None:
-        """Write bytes to a saved storage location.
+        """Write an in-memory byte payload to a saved storage location.
 
-        Shorthand for opening a writable store with ``open_obstore()`` and calling ``obstore.put()``.
+        Opens a cached writable store via `open_obstore(location, write=True)` and calls `obstore.put`.
 
         Args:
             location: Saved storage location slug or UUID.
-            path: Bucket-relative object key.
-            data: Bytes-like payload to write.
-            content_type: ``Content-Type`` header for cloud stores. Ignored on local stores.
-            overwrite: Replace an existing object. Set ``False`` to raise ``AlreadyExistsError``.
+            path: Bucket-relative object key without a leading slash or `..` segments.
+            data: Bytes-like payload to upload.
+            content_type: `Content-Type` metadata header for cloud object stores. Ignored on local stores.
+            overwrite: When `True`, overwrites an existing object. When `False`, fails with
+                `AlreadyExistsError` if `path` already exists.
+
+        Raises:
+            ValueError: If `path` is not a valid bucket-relative key.
         """
         import obstore  # noqa: PLC0415
 
@@ -327,14 +412,18 @@ class Client:
     ) -> None:
         """Upload a local file to a saved storage location.
 
-        Shorthand for opening a writable store with ``open_obstore()`` and calling ``obstore.put()``.
+        Opens a cached writable store via `open_obstore(location, write=True)` and calls `obstore.put`.
 
         Args:
             location: Saved storage location slug or UUID.
-            path: Bucket-relative object key.
+            path: Bucket-relative object key without a leading slash or `..` segments.
             source: Local file path to upload.
-            content_type: ``Content-Type`` header for cloud stores. Ignored on local stores.
-            overwrite: Replace an existing object. Set ``False`` to raise ``AlreadyExistsError``.
+            content_type: `Content-Type` metadata header for cloud object stores. Ignored on local stores.
+            overwrite: When `True`, overwrites an existing object. When `False`, fails with
+                `AlreadyExistsError` if `path` already exists.
+
+        Raises:
+            ValueError: If `path` is not a valid bucket-relative key.
         """
         import obstore  # noqa: PLC0415
 

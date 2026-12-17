@@ -462,9 +462,11 @@ class TaskRunner:
         return self._cluster_environment.apply(self._runner_logger)
 
     def run_forever(self) -> None:
-        """
-        Run the task runner forever. This will poll for new tasks and execute them as they come in.
-        If no tasks are available, it will sleep for a short time and then try again.
+        """Continuously poll the cluster for queued tasks and execute them until interrupted.
+
+        Applies the cluster's managed environment variables for the duration of the loop,
+        sleeps briefly when no tasks are available, and handles shutdown signals gracefully
+        within the runner's grace period.
         """
         with (
             self._environment_scope(),
@@ -473,8 +475,10 @@ class TaskRunner:
             self._polling_runner.run_forever(shutdown_context)
 
     def run_all(self) -> None:
-        """
-        Run the task runner and execute all tasks, until there are no more tasks available.
+        """Poll and execute all currently queued tasks on the cluster, then return.
+
+        Applies the cluster's managed environment variables while draining the queue and exits
+        once no further tasks are available for this runner.
         """
         with (
             self._environment_scope(),

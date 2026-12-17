@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from obstore.store import S3Credential
 
 
-def _asset(location: AssetLocation, **kwargs: Any) -> Asset:
+def _asset(location: AssetLocation | str, **kwargs: Any) -> Asset:
     return Asset(key="data", primary=location, **kwargs)
 
 
@@ -373,6 +373,7 @@ async def test_cloud_authentication_is_explicit(
     client = Client(s3_credentials=providers)
     providers["aws"] = other_credentials  # Existing clients retain their credential bindings.
     resolved = await client.assets.resolve(asset)
+    assert isinstance(asset.primary, AssetLocation)
     anonymous = replace(asset, primary=replace(asset.primary, authentication_schemes={}))
     other = replace(asset, primary=replace(asset.primary, authentication_schemes={"other": auth}))
     alias = replace(asset, primary=replace(asset.primary, authentication_schemes={"alias": auth}))
@@ -471,8 +472,8 @@ async def test_tbx_asset_resolution_fallback_and_validation(tmp_path: Path) -> N
     store = LocalStore(tmp_path)
 
     asset = _asset(
-        AssetLocation.from_storage("My-Drone-Bucket", "flights/scene #1?.tif"),
-        alternates={"file": AssetLocation(fallback_file.as_uri())},
+        "tbx://My-Drone-Bucket/flights/scene%20%231%3F.tif",
+        alternates={"file": fallback_file.as_uri()},
         media_type="image/tiff; application=geotiff",
     )
 
@@ -509,7 +510,7 @@ async def test_tbx_asset_resolution_fallback_and_validation(tmp_path: Path) -> N
             assert await async_client.assets.read_bytes(asset) == b"fallback-cog"
 
         # Without alternates, failure surfaces clearly.
-        tbx_only = _asset(AssetLocation.from_storage("My-Drone-Bucket", "flights/scene #1?.tif"))
+        tbx_only = _asset("tbx://My-Drone-Bucket/flights/scene%20%231%3F.tif")
         with (
             patch.object(async_client, "open_obstore", new=AsyncMock(side_effect=error)),
             pytest.raises(ValueError, match="unable to resolve asset"),

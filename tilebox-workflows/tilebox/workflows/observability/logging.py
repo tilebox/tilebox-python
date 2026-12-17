@@ -192,22 +192,17 @@ def _configure_runtime_logging() -> None:
 
 
 def configure_log_level(level: int = logging.INFO, *, tilebox_debug: bool = False) -> None:
-    """Override process-wide task and Tilebox diagnostic levels without changing outputs.
+    """Set process-wide log thresholds for task logs and internal Tilebox diagnostics.
 
-    Startup uses TILEBOX_LOG_LEVEL (INFO by default) and TILEBOX_DEBUG (false by default),
-    normally supplied by the CLI. This override is useful for direct Python runners or
-    notebooks, for example to enable task DEBUG messages without changing environment
-    variables. Lowering a handler's threshold alone cannot recover messages already
-    filtered out by the logger.
-
-    Every call overrides both startup settings: omitting tilebox_debug disables internal
-    DEBUG logging even if TILEBOX_DEBUG was enabled. Existing API exports, the CLI stream,
-    and console handlers are unchanged and retain their own output thresholds.
+    Overrides the startup values read from `TILEBOX_LOG_LEVEL` (`INFO` by default) and
+    `TILEBOX_DEBUG` (`False` by default) without modifying installed console or export handlers.
+    Every call sets both loggers, so omitting `tilebox_debug` resets internal diagnostics to
+    `logging.ERROR` even if `TILEBOX_DEBUG` was set.
 
     Args:
-        level: Task log threshold, including context.logger. Defaults to logging.INFO.
-        tilebox_debug: Enable internal Tilebox diagnostics at DEBUG when True; otherwise
-            use ERROR. Defaults to False, independently of the task log level.
+        level: Minimum severity emitted by task loggers, including `context.logger`.
+        tilebox_debug: When `True`, sets internal Tilebox runner diagnostics to `logging.DEBUG`;
+            when `False`, keeps them at `logging.ERROR`.
     """
     task_logger.setLevel(level)
     internal_logger.setLevel(logging.DEBUG if tilebox_debug else logging.ERROR)
@@ -289,33 +284,25 @@ def configure_otel_logging(
     headers: dict[str, str] | None = None,
     export_interval: timedelta | None = None,
 ) -> None:
-    """
-    Configure logging to an OTLP compatible endpoint.
+    """Attach an OpenTelemetry OTLP log exporter to the root Tilebox workflows logger.
 
-    This will configure a logging handler that will send log messages to an OTLP compatible endpoint using the
-    open telemetry protocol for exporting logs. The logging handler will be attached to the root tilebox logger.
-    All loggers created using `get_logger()` will therefore inherit this handler configuration.
-    Each call adds an export; Tilebox's API export, the CLI stream, and console outputs remain installed.
+    Adds an export destination without removing Tilebox's built-in API export, CLI log stream,
+    or console handlers.
 
     Args:
-        service: A service name or resource whose attributes override the Tilebox defaults.
-            Defaults to service name "tilebox-python", namespace "tilebox.workflows", the installed package version,
-            and the CLI runtime ID or a process-local UUID shared by logs and traces.
-        level: The logging level to use for the OTEL handler. Only log messages with a level higher or equal to
-            this will be sent to the endpoint. Defaults to logging.DEBUG. It is typically recommended to keep this at a
-            lower level, since actual filtering of log messages to higher levels is typically done by the logger itself.
-            See the level argument of `get_logger()` for more information.
-        endpoint: The URL of the OTLP compatible endpoint to send logs to. If not provided, the environment
-            variable OTEL_LOGS_ENDPOINT will be used. If that is not set either, an error will be raised.
-            OTLP compatible endpoints typically have the path name "/v1/logs". If the specified endpoint does not
-            include this path, it will be added automatically.
-        headers: A dictionary of HTTP headers to include into each request to the endpoint.
-        export_interval: The interval at which to export logs to the endpoint. If not provided, the
-            environment variable OTEL_EXPORT_INTERVAL will be used. If that is not set either, the default open
-            telemetry export interval of 5s will be used.
+        service: Service name or OpenTelemetry `Resource` overriding Tilebox defaults
+            (`service.name="tilebox-python"`, namespace `"tilebox.workflows"`, installed package
+            version, and runtime/process instance ID).
+        level: Minimum severity forwarded by this handler. Keep at or below the logger threshold
+            configured via `configure_log_level()`.
+        endpoint: OTLP HTTP logs endpoint URL. Defaults to `OTEL_LOGS_ENDPOINT`. Appends
+            `"/v1/logs"` automatically when not already present.
+        headers: HTTP headers sent with every OTLP export request.
+        export_interval: Batch export interval. Defaults to `OTEL_EXPORT_INTERVAL`, or the
+            OpenTelemetry default of 5 seconds.
 
     Raises:
-        ValueError: If no endpoint is provided and no OTEL_LOGS_ENDPOINT environment variable is set.
+        ValueError: If `endpoint` is omitted and `OTEL_LOGS_ENDPOINT` is not set.
     """
     provider = LoggerProvider(resource=_get_default_resource(service))
 
@@ -332,29 +319,20 @@ def configure_otel_logging_axiom(
     dataset: str | None = None,
     api_key: str | None = None,
 ) -> None:
-    """
-    Configure opentelemetry logging to Axiom.
+    """Attach an OpenTelemetry OTLP log exporter targeting an Axiom dataset.
 
-    This will configure a logging handler that will send log messages to Axiom. The logging handler will be attached
-    to the root tilebox logger. All loggers created using `get_logger()` will therefore inherit this handler
-    configuration.
+    Calls `configure_otel_logging()` against Axiom's OTLP endpoint with `Authorization` and
+    `X-Axiom-Dataset` headers.
 
     Args:
-        service: A service name or resource whose attributes override the Tilebox defaults.
-            Defaults to service name "tilebox-python", namespace "tilebox.workflows", the installed package version,
-            and the CLI runtime ID or a process-local UUID shared by logs and traces.
-        level: The logging level to use for the Axiom log handler. Only log messages with a level higher or equal to
-            this will be sent to the endpoint. Defaults to logging.DEBUG. It is typically recommended to keep this at a
-            lower level, since actual filtering of log messages to higher levels is typically done by the logger itself.
-            See the level argument of `get_logger()` for more information.
-        dataset: The name of the Axiom dataset to ingest logs into. If not provided, the environment variable
-            AXIOM_LOGS_DATASET will be used. If that is not set either, an error will be raised.
-        api_key: The API key to use for authentication. If not provided, the environment variable AXIOM_API_KEY will be
-            used. If that is not set either, an error will be raised.
+        service: Service name or OpenTelemetry `Resource` overriding Tilebox defaults.
+        level: Minimum severity forwarded by the Axiom handler.
+        dataset: Axiom dataset name. Defaults to `AXIOM_LOGS_DATASET`.
+        api_key: Axiom API token. Defaults to `AXIOM_API_KEY`.
 
     Raises:
-        ValueError: If no dataset is provided and no AXIOM_LOGS_DATASET environment variable is set
-            or no API key is provided and no AXIOM_API_KEY environment variable is set.
+        ValueError: If `dataset` (and `AXIOM_LOGS_DATASET`) or `api_key` (and `AXIOM_API_KEY`)
+            is missing.
     """
     if dataset is None:
         dataset = os.environ.get(_AXIOM_LOGS_DATASET_ENV_VAR, None)
@@ -439,41 +417,25 @@ class ColorfulConsoleFormatter(logging.Formatter):
 def configure_console_logging(
     filter_level: int = logging.NOTSET, stream: TextIO | None = None, reconfigure: bool = True, *, enabled: bool = True
 ) -> None:
-    """
-    Configure console output without changing which log records are emitted or exported.
+    """Configure Tilebox-managed console log formatting and filtering without changing exports.
 
-    To enable task DEBUG logs, normally call configure_log_level(logging.DEBUG). This enables DEBUG records at
-    the task logger, so both the console and Tilebox's built-in API export receive them. Direct runners and
-    get_logger() install a console handler automatically; no call to this function is needed to enable DEBUG
-    output unless console logging was disabled or an earlier console filter excludes it. Other exporters retain
-    their own output thresholds.
+    Attaches a colored console handler to the root Tilebox workflows logger, printing local
+    timestamps and structured attributes as `key=JSON` pairs (excluding `task_id`, `trace_id`,
+    and `span_id` from console lines). Direct runners install a console handler automatically.
 
-    filter_level only adds a console-specific filter. It defaults to logging.NOTSET, which forwards every record
-    accepted by the logger. Setting filter_level=logging.DEBUG alone does not enable DEBUG records when the
-    task logger is still at INFO: those records are discarded before any handler or exporter receives them.
-    Use configure_log_level() for verbosity and filter_level only to make console output quieter than exports.
-
-    For example, to export task DEBUG logs while printing only warnings and errors::
-
-        configure_log_level(logging.DEBUG)
-        configure_console_logging(filter_level=logging.WARNING)
-
-    Calling configure_console_logging() again removes that extra console filter without changing the task level.
-    Use disable_console_logging() to silence console output while keeping exports active.
-
-    The handler is attached to the root Tilebox workflows logger. Output includes colored levels, local timestamps,
-    and structured attributes as key=JSON pairs, excluding task_id, trace_id, and span_id from console output only.
+    `filter_level` only narrows what prints to the console; it does not raise or lower what task
+    loggers emit. Call `configure_log_level(logging.DEBUG)` first if you want `DEBUG` records to
+    reach both console output and API exports.
 
     Args:
-        filter_level: Minimum severity to display in the console, after the logger's own threshold has been applied.
-            Defaults to logging.NOTSET (no additional filtering). Does not change task verbosity or export levels.
-        stream: The TextIO stream to use as output for logging. Defaults to sys.stdout.
-        reconfigure: Only relevant if configure_console_logging is called multiple times. If True, any previously
-            configured console logging handlers will be removed. If False, the existing handlers will be kept. Useful
-            if you want to log to multiple consoles.
-        enabled: If False, disable Tilebox-managed console output, including automatic setup on runner startup.
-            Equivalent to disable_console_logging(). API exports, the CLI log stream, and user-installed handlers
-            are unaffected.
+        filter_level: Minimum severity printed to the console after logger-level filtering.
+            `logging.NOTSET` prints every record accepted by the logger.
+        stream: Output text stream. Defaults to `sys.stdout`.
+        reconfigure: When `True`, replaces previously installed Tilebox console handlers. When
+            `False`, keeps existing console handlers and adds another.
+        enabled: When `False`, removes Tilebox console handlers and suppresses automatic console
+            setup on runner startup (equivalent to `disable_console_logging()`). API exports,
+            the CLI log stream, and user-installed handlers stay active.
     """
     global _console_configured  # noqa: PLW0603 -- explicit process-wide console policy
     with _initialization_lock:
@@ -485,11 +447,11 @@ def configure_console_logging(
 
 
 def disable_console_logging() -> None:
-    """Disable Tilebox-managed console output, including before runner startup.
+    """Disable Tilebox-managed console output, including automatic setup on runner startup.
 
-    The Tilebox logger's NullHandler prevents Python's lastResort stderr fallback.
-    API exports, the CLI log stream, and application-installed handlers remain active.
-    Call configure_console_logging() to re-enable console output.
+    API exports, the CLI log stream, and application-installed handlers remain active, and
+    the root logger's `NullHandler` prevents Python's `lastResort` stderr fallback. Call
+    `configure_console_logging()` to re-enable console output.
     """
     configure_console_logging(enabled=False)
 

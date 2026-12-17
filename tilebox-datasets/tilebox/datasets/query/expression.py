@@ -122,23 +122,67 @@ class Field:
         return self._comparison(data_access_pb.FieldComparisonOperator.GREATER_THAN_OR_EQUAL, value)
 
     def is_null(self) -> Expression:
-        """Match datapoints where this field is missing or explicitly null."""
+        """Build a filter matching datapoints where this field is missing or null.
+
+        Returns:
+            Filter expression that evaluates to true when the field has no value.
+        """
         return _NullCheck(self.name)
 
     def is_not_null(self) -> Expression:
-        """Match datapoints where this field is present and non-null."""
+        """Build a filter matching datapoints where this field is present and non-null.
+
+        Returns:
+            Filter expression that evaluates to true when the field has a value.
+        """
         return ~self.is_null()
 
     def contains(self, value: str) -> Expression:
-        """Match a queryable repeated enum containing this public value."""
+        """Build a filter matching a repeated enum field that contains a given value.
+
+        Args:
+            value: Public enum string to match.
+
+        Returns:
+            Filter expression requiring the repeated field to include `value`.
+
+        Raises:
+            ValueError: If `value` is empty.
+        """
         return self.contains_all([value])
 
     def contains_all(self, values: Iterable[str]) -> Expression:
-        """Match a queryable repeated enum containing every value; an empty request matches all rows."""
+        """Build a filter matching a repeated enum field that contains every given value.
+
+        An empty `values` iterable matches all datapoints.
+
+        Args:
+            values: Up to 100 nonempty public enum strings that must all be present.
+
+        Returns:
+            Filter expression requiring the repeated field to contain every value in `values`.
+
+        Raises:
+            TypeError: If `values` is a string, bytes, mapping, or non-iterable.
+            ValueError: If `values` contains more than 100 items or an empty string.
+        """
         return self._array_predicate(data_access_pb.FieldArrayOperator.CONTAINS_ALL, values)
 
     def contains_any(self, values: Iterable[str]) -> Expression:
-        """Match a queryable repeated enum containing any value; an empty request matches no rows."""
+        """Build a filter matching a repeated enum field that contains at least one given value.
+
+        An empty `values` iterable matches no datapoints.
+
+        Args:
+            values: Up to 100 nonempty public enum strings, of which at least one must be present.
+
+        Returns:
+            Filter expression requiring the repeated field to overlap with `values`.
+
+        Raises:
+            TypeError: If `values` is a string, bytes, mapping, or non-iterable.
+            ValueError: If `values` contains more than 100 items or an empty string.
+        """
         return self._array_predicate(data_access_pb.FieldArrayOperator.OVERLAPS, values)
 
     def _array_predicate(self, operator: data_access_pb.FieldArrayOperator, values: Iterable[str]) -> Expression:
@@ -153,7 +197,18 @@ class Field:
 
 
 def field(name: str) -> Field:
-    """Reference a queryable dataset field in a filter expression."""
+    """Reference a queryable dataset field for server-side query filters.
+
+    Compare the returned `Field` with `==`, `!=`, `<`, `<=`, `>`, or `>=`, or call
+    `is_null`, `is_not_null`, `contains`, `contains_all`, or `contains_any`. Combine
+    expressions with `&`, `|`, and `~`, then pass the result to `query(filter=...)`.
+
+    Args:
+        name: Queryable field name on the dataset schema.
+
+    Returns:
+        Field reference for building filter expressions.
+    """
     return Field(name)
 
 

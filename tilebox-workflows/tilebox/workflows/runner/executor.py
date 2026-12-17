@@ -320,16 +320,6 @@ class ExecutionContext(ExecutionContextBase):
             for task in tasks
         ]
 
-    def submit_batch(
-        self, tasks: Sequence[TaskInstance], cluster: str | None = None, max_retries: int = 0
-    ) -> list[FutureTask]:
-        warn(
-            "submit_batch is deprecated, use submit_subtasks instead",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.submit_subtasks(tasks, cluster=cluster, max_retries=max_retries)
-
     def progress(self, label: str | None = None) -> ProgressUpdate:
         if label == "":
             label = None

@@ -13,7 +13,7 @@ from obstore.store import MemoryStore
 from protobuf.wkt.google.protobuf.empty_pb import Empty
 
 from _tilebox.uuid import uuid_message_to_optional_uuid
-from tilebox.datasets.assets.assets import Asset, AssetLocation
+from tilebox.datasets.assets.assets import Asset
 from tilebox.datasets.uuid import must_uuid_to_uuid_message
 from tilebox.workflows import ExecutionContext, Runner, Task
 from tilebox.workflows.data import ExecutionStats, Job, JobState, RunnerContext, TaskState
@@ -61,7 +61,7 @@ def test_worker_executes_tasks_concurrently_with_isolated_execution_state(  # no
                     (self.label, id(self), id(context), id(context.runner_context), id(asyncio.get_running_loop()))
                 )
 
-            asset = Asset(key=self.label, primary=AssetLocation((tmp_path / self.label).as_uri()))
+            asset = Asset(key=self.label, primary=(tmp_path / self.label).as_uri())
             await context.aio.cache.set(
                 self.label, assert_type(await context.aio.storage.assets.read_bytes(asset), bytes)
             )

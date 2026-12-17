@@ -27,10 +27,13 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class AssetAccessPolicy:
-    """Choose which asset location to try first.
+    """Scheme preference order used by `AssetClient.resolve` when choosing among an asset's locations.
+
+    Default order prefers `tbx`, `file`, `s3`, `gs`, `gcs`, `az`, `azure`, `abfs`, `abfss`,
+    `https`, then `http`. Any scheme not listed in `preferred_schemes` is tried last.
 
     Args:
-        preferred_schemes: URL schemes in order of preference. Unlisted schemes are tried last.
+        preferred_schemes: Ordered tuple of lowercase URI schemes to try first.
     """
 
     preferred_schemes: tuple[str, ...] = (
@@ -50,15 +53,15 @@ class AssetAccessPolicy:
 
 @dataclass(frozen=True, slots=True)
 class ResolvedAsset:
-    """A dataset asset and the location selected for reading it.
+    """Dataset asset paired with the location, object store, and path chosen to read it.
 
     Attributes:
-        asset: Original dataset asset.
-        location: Selected primary or alternate location.
-        store: Object store for the selected location.
-        path: Object key to use with `store`.
-        storage_scheme: Selected storage metadata, if available.
-        authentication_scheme: Selected authentication metadata, if available.
+        asset: Original `Asset` passed to `AssetClient.resolve`.
+        location: Selected primary or alternate `AssetLocation`.
+        store: Ready-to-use `obstore` `ObjectStore` opened for `location`.
+        path: Object key within `store`.
+        storage_scheme: Matching STAC storage scheme metadata for `location`, or `None`.
+        authentication_scheme: Matching STAC authentication scheme metadata for `location`, or `None`.
     """
 
     asset: "Asset"
@@ -72,6 +75,14 @@ class ResolvedAsset:
     def href(self) -> str:
         """The original selected location, never a refreshed signed URL."""
         return self.location.href
+
+
+def _as_asset_location(location: "str | AssetLocation") -> "AssetLocation":
+    if isinstance(location, str):
+        from tilebox.datasets.assets.assets import AssetLocation  # noqa: PLC0415
+
+        return AssetLocation(href=location)
+    return location
 
 
 class AssetResolver:
@@ -89,7 +100,10 @@ class AssetResolver:
         self._stores_lock = threading.Lock()
 
     def _ordered_candidates(self, asset: "Asset") -> "list[tuple[str, AssetLocation]]":
-        candidates = [("primary", asset.primary), *asset.alternates.items()]
+        candidates = [
+            ("primary", _as_asset_location(asset.primary)),
+            *((key, _as_asset_location(location)) for key, location in asset.alternates.items()),
+        ]
         rank = {scheme: index for index, scheme in enumerate(self.policy.preferred_schemes)}
         candidates.sort(key=lambda item: rank.get(uri_scheme(item[1].href), len(rank)))
         return candidates

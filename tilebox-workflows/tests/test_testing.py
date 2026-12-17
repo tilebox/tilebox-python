@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 from obstore.store import MemoryStore
 
-from tilebox.datasets.assets import Asset, AssetLocation
+from tilebox.datasets.assets import Asset
 from tilebox.datasets.data.datasets import DatasetKind
 from tilebox.errors import NotFoundError
 from tilebox.workflows import Cache, ExecutionContext, Runner, Task
@@ -454,7 +454,7 @@ def test_in_memory_storage_tbx_asset_resolution() -> None:
     storage = InMemoryStorage()
     storage.write_bytes("scenes", "2026/band.bin", b"pixels")
 
-    asset = Asset(key="band", primary=AssetLocation(href="tbx://scenes/2026/band.bin"))
+    asset = Asset(key="band", primary="tbx://scenes/2026/band.bin")
     assert storage.assets.read_bytes(asset) == b"pixels"
 
 

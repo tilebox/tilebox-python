@@ -70,3 +70,22 @@ def test_client_url_environment(
         connection_mock.assert_called_once_with(expected_url, "runner-key", transport="http2", interceptors=())
         tracer_mock.assert_called_once_with(service=None, url=expected_url, token="runner-key")  # noqa: S106
         assert client._auth == {"url": expected_url, "token": "runner-key"}
+
+
+def test_client_jobs_wires_storage_location_service_for_slug_resolution(tmp_path: Path) -> None:
+    from tilebox.workflows.automations import StorageEventTask  # noqa: PLC0415
+
+    class MyStorageTask(StorageEventTask):
+        def execute(self, context: object) -> None:
+            _ = context
+
+    recording = tmp_path / "missing-location.rpcs.bin"
+    recording.write_text("/workflows.v1.StorageLocationService/GetStorageLocation\n\n5\nLocation not found\n")
+    with patch("tilebox.workflows.client.WorkflowTracer"):
+        client = Client(
+            url="https://api.tilebox.com",
+            token="test-key",  # noqa: S106
+            interceptors=[Replay(recording, assert_request_matches=False)],
+        )
+        with pytest.raises(NotFoundError, match="Location not found"):
+            client.jobs().submit("slug-job", MyStorageTask().once("missing-bucket", "a.tif"))

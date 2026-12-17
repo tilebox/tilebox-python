@@ -13,6 +13,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   into `os.environ` during task execution and custom `RunnerContext` init, then restore `os.environ` on exit. Pass
   `load_cluster_environment=False` to opt out (required for backends without `GetClusterRunnerEnvironment`).
 
+### Changed
+
+- `tilebox-datasets`: `Asset.primary` is now typed `str | AssetLocation` and `Asset.alternates` is
+  `Mapping[str, str | AssetLocation]`, returning plain URI strings whenever no STAC `storage_schemes`,
+  `authentication_schemes`, or `alternate_name` metadata is present, and adding a read-only `Asset.href` property for
+  the primary URL string.
+- `tilebox-workflows`: `StorageEventTask.once()` now accepts a `StorageLocation` or storage location slug in addition
+  to a `UUID`, renaming its first parameter from `storage_location_id` to `storage_location`. Slugs are resolved to a
+  `UUID` when submitted through `JobClient.submit()`.
+
+### Removed
+
+- `tilebox-datasets`: Removed `AssetLocation.from_storage()`; pass `"tbx://<slug>/<path>"` URI strings directly to
+  `Asset` or `AssetLocation` instead.
+- `tilebox-datasets`: Removed deprecated APIs: the `availability` and `count` arguments on `DatasetClient.collections()`
+  and `CollectionClient.info()`, `CollectionClient.load()` (use `query()`), the `"contains"` spatial filter mode alias
+  (use `"filter_contains_geometry"`), the `TimeseriesDataset` and `TimeseriesCollection` legacy aliases and modules
+  (use `DatasetClient` and `CollectionClient`), and `tilebox.datasets.data.TimeInterval` /
+  `tilebox.datasets.data.time_interval` (import from `tilebox.datasets.query`).
+- `tilebox-workflows`: Removed deprecated APIs: `ExecutionContext.submit_batch()` (use `submit_subtasks()`),
+  `JobState.QUEUED` (use `JobState.SUBMITTED`), `Job.canceled` (check `job.state`), and `Job.started_at` (use
+  `job.execution_stats.first_task_started_at`).
+
 ## [0.70.0] - 2026-12-11
 
 ### Added

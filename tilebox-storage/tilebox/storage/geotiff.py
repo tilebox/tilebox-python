@@ -17,29 +17,27 @@ def window_from_bounds(  # noqa: C901
     crs: BoundsCRS,
     require_fully_contained: bool = False,
 ) -> Window:
-    """Convert geographic bounds to an outward-rounded GeoTIFF pixel window.
+    """Convert geographic bounds into an outward-rounded GeoTIFF pixel window.
 
-    This helper is useful before calling async-geotiff window-reading methods. It
-    transforms ``bounds`` from ``crs`` into the image CRS, maps all four corners
-    through the inverse image transform, rounds outward so intersecting pixels are
-    retained, and clips the result to the image dimensions.
+    Transforms `bounds` from `crs` into `geotiff.crs`, projects all four corners through
+    the inverse affine transform, rounds outward to keep every intersecting pixel, and clips
+    to the image dimensions unless `require_fully_contained=True`.
 
     Args:
-        geotiff: Open async-geotiff image whose CRS, affine transform, width, and
-            height define the output pixel coordinate space.
-        bounds: Four coordinates in explicit ``(left, bottom, right, top)`` order,
-            also known as ``(min_x, min_y, max_x, max_y)``.
-        crs: CRS of ``bounds`` as an EPSG integer, user-input string, ``CRS``, or
-            ``Proj`` instance.
-        require_fully_contained: Reject bounds extending beyond the image instead of
-            clipping them to the image dimensions.
+        geotiff: Open `async_geotiff.GeoTIFF` whose CRS, affine transform, width, and height
+            define the pixel grid.
+        bounds: Bounding box in `(left, bottom, right, top)` order (`(min_x, min_y, max_x, max_y)`).
+        crs: Coordinate reference system of `bounds` as an EPSG integer, CRS string, `CRS`, or `Proj`.
+        require_fully_contained: When `True`, raise `ValueError` if the transformed bounds extend
+            beyond the image edges instead of clipping them.
 
     Returns:
-        An async-geotiff ``Window`` containing every pixel touched by the bounds.
+        `async_geotiff.Window` covering every pixel intersected by `bounds`.
 
     Raises:
-        ValueError: If bounds are malformed, cross the EPSG:4326 antimeridian, cannot
-            be transformed, do not intersect the image, or violate full containment.
+        ValueError: If `bounds` are non-finite or inverted, cross the EPSG:4326 antimeridian,
+            cannot be reprojected, do not intersect the image, or extend outside the image when
+            `require_fully_contained=True`.
     """
     try:
         valid_bounds = len(bounds) == 4 and all(math.isfinite(value) for value in bounds)

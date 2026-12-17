@@ -56,7 +56,13 @@ class _UnconfiguredClient:
 
 @dataclass(frozen=True, slots=True)
 class LogEntry:
-    """A single structured log entry emitted through ``context.logger`` during task execution."""
+    """Single structured log record emitted through `context.logger` during a test task run.
+
+    Attributes:
+        level: Numeric Python logging level (such as `logging.INFO` or `logging.WARNING`).
+        message: Rendered log message text.
+        attributes: Read-only mapping of structured key-value attributes attached to the record.
+    """
 
     level: int
     message: str
@@ -65,7 +71,15 @@ class LogEntry:
 
 @dataclass(frozen=True, slots=True)
 class SubmittedTask:
-    """A subtask submitted by a task through ``context.submit_subtask`` or ``submit_subtasks``."""
+    """Subtask enqueued via `context.submit_subtask` or `context.submit_subtasks` during a test run.
+
+    Attributes:
+        task: Round-tripped `Task` instance submitted by the parent task.
+        depends_on: Zero-based indices into the parent's `subtasks` tuple that must finish first.
+        cluster: Explicit target cluster slug, or `None` if inherited from the runner.
+        max_retries: Configured retry limit for the subtask.
+        optional: Whether failure in this subtask is allowed without failing the job.
+    """
 
     task: Task
     depends_on: tuple[int, ...] = ()
@@ -76,7 +90,18 @@ class SubmittedTask:
 
 @dataclass(frozen=True, slots=True)
 class TaskResult(Generic[TaskT]):
-    """Outcome of executing (or skipping) a single task in :class:`TestRunner`."""
+    """Outcome of running or skipping a single task in `TestRunner`.
+
+    Attributes:
+        task: Deserialized `Task` instance executed (or skipped).
+        state: Final `TaskState` (`COMPUTED`, `FAILED`, `FAILED_OPTIONAL`, or `SKIPPED`).
+        subtasks: Subtasks submitted by this task (empty on failure or skip).
+        progress: Progress indicators reported during execution.
+        display: Final task display label (`context.display`).
+        logs: Structured log entries captured across all attempts.
+        attempts: Number of execution attempts performed (`0` when skipped).
+        error: Unhandled exception from the final failed attempt, or `None` on success or skip.
+    """
 
     task: TaskT
     state: TaskState
@@ -90,7 +115,15 @@ class TaskResult(Generic[TaskT]):
 
 @dataclass(frozen=True, slots=True)
 class JobResult:
-    """Outcome of executing a multi-task job with :meth:`TestRunner.run_job`."""
+    """Aggregated outcome of running a multi-task job with `TestRunner.run_job`.
+
+    Attributes:
+        job_id: UUID of the executed job.
+        state: Final `JobState` (`COMPLETED` if all mandatory tasks succeeded, otherwise `FAILED`).
+        tasks: `TaskResult` records for every executed and skipped task in execution order.
+        progress: Progress indicators summed across all tasks in the job by label.
+        caches: Named job-scoped `CacheView` instances for inspecting cached outputs after the run.
+    """
 
     job_id: UUID
     state: JobState
@@ -100,7 +133,7 @@ class JobResult:
 
     @property
     def cache(self) -> CacheView:
-        """The default job-scoped cache view for this job run."""
+        """Default job-scoped cache view for this job run."""
         return _default_cache(self.caches)
 
     @overload
@@ -125,7 +158,15 @@ class JobResult:
         *,
         state: TaskState | Collection[TaskState] | None = None,
     ) -> tuple[TaskResult[Any], ...]:
-        """Filter tasks from this job by task class and/or :class:`TaskState`."""
+        """Filter this job's `TaskResult` records by task class and/or final `TaskState`.
+
+        Args:
+            task_type: `Task` subclass to match with `isinstance`. Matches all task classes when `None`.
+            state: Single `TaskState` or collection of states to include. Matches all states when `None`.
+
+        Returns:
+            Matching `TaskResult` entries in job execution order.
+        """
         allowed_states: set[TaskState] | None
         if state is None:
             allowed_states = None
@@ -216,10 +257,31 @@ def _resolve_datasets(datasets: Any, aio_datasets: Any) -> tuple[Any, Any]:
 
 
 class TestRunner:
-    """In-process test runner for Tilebox workflow tasks and multi-task jobs.
+    """In-process runner for unit- and integration-testing Tilebox workflow tasks and jobs.
 
-    Uses in-memory fakes by default for caches, object storage, datasets, and jobs, while allowing local directories
-    (``pathlib.Path``) or custom mocks/fakes to be supplied for any dependency.
+    Round-trips tasks through serialization, captures logs and progress, and provides in-memory
+    defaults for caches (`MemoryStore`), object storage (`InMemoryStorage`), datasets
+    (`InMemoryDatasets`), and jobs (`InMemoryJobClient`).
+
+    Args:
+        tasks: Allowed `Task` subclasses. When provided, running or submitting an unregistered
+            task raises `ValueError`; when `None`, any valid executable `Task` subclass is accepted.
+        cache: Default job cache configuration. Defaults to an in-memory `MemoryStore()` when both
+            `cache` and `caches` are omitted; pass `None` to disable the default cache.
+        caches: Named job caches keyed by cache name. Mutually exclusive with `cache`.
+        storage: Storage client backing `context.storage`. Defaults to `InMemoryStorage()`;
+            passing a `Path` creates `InMemoryStorage(root=storage)`, and passing a mapping
+            creates `InMemoryStorage(stores=storage)`.
+        aio_storage: Async storage client backing `context.aio.storage`. Automatically wired to
+            `storage.aio` when `storage` is an `InMemoryStorage`.
+        datasets: Datasets client backing `context.datasets`. Defaults to `InMemoryDatasets()`.
+        aio_datasets: Async datasets client backing `context.aio.datasets`. Automatically wired to
+            `datasets.aio` when `datasets` is an `InMemoryDatasets`.
+        jobs: Job client backing `context.jobs`. Defaults to `InMemoryJobClient()`.
+        logger: `StructuredLogger` backing `context.logger`. Defaults to a logger wrapping `task_logger`.
+        tracer: `WorkflowTracer` backing `context.tracer`. Defaults to `NoopWorkflowTracer()`.
+        runner_context: `RunnerContext` instance backing `context.runner_context`. Defaults to
+            `RunnerContext(tracer)`.
     """
 
     __test__ = False
@@ -340,9 +402,19 @@ class TestRunner:
         display: str | None = None,
         job_id: UUID | None = None,
     ) -> ExecutionContext:
-        """Create a real :class:`ExecutionContext` wired to this runner's caches and fake clients.
+        """Build an `ExecutionContext` wired to this runner's caches, clients, logger, and tracer.
 
-        Useful for unit-testing standalone helper functions that accept an ``ExecutionContext`` directly.
+        Use this to unit-test standalone helper functions that take an `ExecutionContext` without
+        running a full task.
+
+        Args:
+            task: Optional `Task` instance whose class name supplies the default `display` label.
+            display: Explicit `context.display` label. Defaults to `type(task).__name__` if `task`
+                is given, otherwise `"test-task"`.
+            job_id: Job UUID scoping caches for this context. Defaults to `self.job_id`.
+
+        Returns:
+            Configured `ExecutionContext` ready to pass into helper functions or `task.execute()`.
         """
         resolved_job_id = job_id if job_id is not None else self._default_job_id
         if display is not None:
@@ -422,7 +494,22 @@ class TestRunner:
         job_id: UUID | None = None,
         raise_on_failure: bool = True,
     ) -> TaskResult[TaskT]:
-        """Execute a single task in isolation (without running its submitted subtasks)."""
+        """Serialize, deserialize, and execute a single task in isolation without running its subtasks.
+
+        Args:
+            task: `Task` instance to execute.
+            job_id: Job UUID scoping caches for this run. Defaults to `self.job_id`.
+            raise_on_failure: When `True`, re-raises any exception thrown by `task.execute()`.
+                When `False`, returns a `TaskResult` with `state=TaskState.FAILED` and `error` set.
+
+        Returns:
+            `TaskResult` containing the task's final state, submitted subtasks, progress, display
+            label, captured logs, and any error.
+
+        Raises:
+            ValueError: If `tasks` was configured on this `TestRunner` and `task` (or any subtask
+                it submits) is not registered.
+        """
         resolved_job_id = job_id if job_id is not None else self._default_job_id
         return self._run_task_attempts(
             task,
@@ -510,7 +597,29 @@ class TestRunner:
         raise_on_failure: bool = True,
         max_tasks: int = 1000,
     ) -> JobResult:
-        """Execute a root task (or sequence of root tasks) and drain its subtask DAG sequentially."""
+        """Execute one or more root tasks and their entire subtask DAG sequentially in-process.
+
+        Honors subtask `max_retries`, `depends_on` failure skipping, and `optional` branches,
+        and round-trips every task through serialization before execution.
+
+        Args:
+            root_task: Single root `Task` or nonempty sequence of root `Task` instances.
+            job_id: Explicit job UUID for this run. Generates a new UUIDv7 per call when `None`.
+            raise_on_failure: When `True`, re-raises unhandled exceptions from mandatory tasks
+                after their retries are exhausted. When `False`, marks dependent tasks `SKIPPED`
+                and returns a `JobResult` with `state=JobState.FAILED`.
+            max_tasks: Maximum number of task executions allowed before aborting with `RuntimeError`
+                to guard against unbounded recursive submissions. Must be at least 1.
+
+        Returns:
+            `JobResult` summarizing final job state, all task results, aggregated progress, and
+            job-scoped caches.
+
+        Raises:
+            TypeError: If `root_task` is not a `Task` or sequence of `Task` instances.
+            ValueError: If `root_task` is empty, `max_tasks < 1`, or an unregistered task is run.
+            RuntimeError: If total executed tasks exceed `max_tasks`.
+        """
         roots = _normalize_root_tasks(root_task)
         if max_tasks < 1:
             raise ValueError(f"max_tasks must be at least 1, got {max_tasks}")

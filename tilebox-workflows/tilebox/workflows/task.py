@@ -109,11 +109,12 @@ class _ABCTaskify(ABCMeta, _Taskify):  # the order here is actually relevant: AB
 @dataclass_transform(field_specifiers=(Field, field))
 @dataclass
 class Task(metaclass=_ABCTaskify):
-    """A Tilebox workflows task.
+    """Base class for Tilebox workflow tasks.
 
-    This is the base class that provides the basic structure and functionality for a task.
-
-    This class is a dataclass. The task is automatically assigned an identifier based on the class name.
+    Subclasses automatically become dataclasses whose fields are serialized as task inputs
+    and deserialized on the worker that executes the task. Override `execute(self, context)`
+    (synchronously or as `async def`) to implement task logic; the task identifier defaults
+    to the class name and can be customized with `identifier()` or `@task(...)`.
     """
 
     def execute(self, context: "ExecutionContext") -> Awaitable[None] | None:
@@ -372,18 +373,22 @@ class ProgressUpdate:
         self._done = 0
 
     def add(self, count: int) -> None:
-        """Add a given amount of total work to be done to the progress indicator.
+        """Increase the total work count tracked by this progress indicator.
+
+        Accumulated increments are reported to the job when the executing task completes.
 
         Args:
-            count: The amount of work to add to the progress indicator.
+            count: Number of work units to add to the indicator's total.
         """
         self._total += count
 
     def done(self, count: int) -> None:
-        """Mark a given amount of work as done.
+        """Increment the completed work count tracked by this progress indicator.
+
+        Accumulated increments are reported to the job when the executing task completes.
 
         Args:
-            count: The amount of work to mark as done.
+            count: Number of completed work units to record.
         """
         self._done += count
 
@@ -439,17 +444,24 @@ class _TaskClients:
 
 
 class ExecutionContext(ABC):
-    """The execution context for a task."""
+    """Runtime context passed to `Task.execute(self, context)` for submitting subtasks, caching, I/O, and observability."""
 
     datasets: "DatasetsClient"
+    """Synchronous `tilebox.datasets.Client` pre-configured with the runner's API URL, credentials, and transport."""
     storage: "StorageClient"
+    """Synchronous `tilebox.storage.Client` pre-configured with the runner's API URL, credentials, and transport."""
     jobs: "JobClient"
+    """`JobClient` pre-configured with the runner's connection and tracer for submitting or inspecting jobs."""
     aio: AsyncClients
+    """Asynchronous client bundle exposing `aio.datasets`, `aio.storage`, `aio.cache`, and `aio.caches` for async tasks."""
 
     @property
     @abstractmethod
     def display(self) -> str | None:
-        """Human-readable label for the executing task in job diagrams and logs."""
+        """Human-readable label for the executing task shown in job diagrams and logs.
+
+        Writable during `execute()` to override the default class-name label for this task instance.
+        """
 
     @display.setter
     @abstractmethod
@@ -459,7 +471,7 @@ class ExecutionContext(ABC):
     @property
     @abstractmethod
     def job_id(self) -> UUID:
-        """The ID of the job this task belongs to."""
+        """UUID of the job that owns the currently executing task."""
 
     @property
     @abstractmethod
@@ -469,12 +481,15 @@ class ExecutionContext(ABC):
     @property
     @abstractmethod
     def cache(self) -> "CacheView":
-        """The default job-scoped cache."""
+        """Default job-scoped synchronous cache view.
+
+        Raises `NoCacheError` if the runner has no cache configured or only named caches without a `"default"` entry.
+        """
 
     @property
     @abstractmethod
     def caches(self) -> Mapping[str, "CacheView"]:
-        """Named job-scoped caches configured on the runner."""
+        """Read-only mapping of all named job-scoped synchronous cache views configured on the runner."""
 
     @property
     @abstractmethod
@@ -490,23 +505,21 @@ class ExecutionContext(ABC):
         max_retries: int = 0,
         optional: bool = False,
     ) -> FutureTask:
-        """Submit a subtask of the current task.
+        """Queue a single subtask to run as part of the current job once this task finishes.
 
-        The runner inherits the executing parent's workflow scope, including unscoped legacy-alias execution.
+        Subtasks inherit the executing parent task's workflow scope, including unscoped execution.
 
         Args:
-            task: The subtask to submit.
-            depends_on: List of other subtasks, previously submitted within the same task context, that this subtask
-                depends on. Defaults to None.
-            cluster: Slug of the cluster to submit the subtask to. Defaults to None, which means the same cluster as the
-                task runner will be used.
-            max_retries: The maximum number of retries for the subtask in case of failure. Defaults to 0.
-            optional: Whether the subtask is optional. If True, the subtask will not fail the job if it fails. Also
-                tasks that depend on this task will still execute after this task even if this task failed. Defaults
-                to False.
+            task: `Task` instance to enqueue.
+            depends_on: One or more `FutureTask` handles previously submitted within this task's
+                `execute()` call that must finish before `task` starts.
+            cluster: Target cluster slug. Defaults to the current runner's cluster when `None`.
+            max_retries: Maximum retry attempts if the subtask fails.
+            optional: When `True`, a failure in this subtask does not fail the job, and dependent
+                subtasks still run after it finishes.
 
         Returns:
-            Submitted subtask.
+            `FutureTask` handle that can be passed to `depends_on` for downstream subtasks.
         """
 
     @abstractmethod
@@ -518,30 +531,52 @@ class ExecutionContext(ABC):
         max_retries: int = 0,
         optional: bool = False,
     ) -> list[FutureTask]:
-        """Submit a batch of subtasks of the current task. Similar to `submit_subtask`, but for multiple tasks."""
+        """Queue a batch of subtasks sharing the same dependencies, cluster, and retry settings.
 
-    @abstractmethod
-    def submit_batch(self, tasks: Sequence[Task], cluster: str | None = None, max_retries: int = 0) -> list[FutureTask]:
-        """Deprecated. Use `submit_subtasks` instead."""
+        Subtasks inherit the executing parent task's workflow scope.
+
+        Args:
+            tasks: Sequence of `Task` instances to enqueue together.
+            depends_on: One or more `FutureTask` handles previously submitted within this task's
+                `execute()` call that must finish before any task in `tasks` starts.
+            cluster: Target cluster slug for all tasks in the batch. Defaults to the current
+                runner's cluster when `None`.
+            max_retries: Maximum retry attempts for each subtask after failure.
+            optional: When `True`, failures in these subtasks do not fail the job, and dependent
+                subtasks still run after they finish.
+
+        Returns:
+            List of `FutureTask` handles corresponding to `tasks`, usable in `depends_on`.
+        """
 
     @property
     @abstractmethod
     def runner_context(self) -> RunnerContext:
-        """Get the runner context for the task runner executing the task."""
+        """Process-wide `RunnerContext` instance shared across tasks executed by this runner."""
 
     @property
     @abstractmethod
     def tracer(self) -> WorkflowTracer:
-        """Get the tracer for the task runner executing the task."""
+        """`WorkflowTracer` for creating child OpenTelemetry spans correlated with this task."""
 
     @property
     @abstractmethod
     def logger(self) -> StructuredLogger:
-        """Get the logger for the task runner executing the task."""
+        """`StructuredLogger` bound to this task's ID and active trace context."""
 
     @abstractmethod
     def progress(self, label: str | None = None) -> ProgressUpdate:
-        """Get a progress indicator instance for tracking job progress."""
+        """Return a `ProgressUpdate` tracker for reporting incremental job progress.
+
+        Calling `progress()` multiple times with the same `label` in one task returns the same
+        tracker. Pass `None` to update the job's default unnamed progress bar.
+
+        Args:
+            label: Named progress-bar label, or `None` for the default unnamed indicator.
+
+        Returns:
+            `ProgressUpdate` tracker whose `add()` and `done()` updates are reported when the task finishes.
+        """
 
 
 def serialize_task(task: Task) -> bytes:

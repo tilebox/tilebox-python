@@ -1,5 +1,4 @@
 import re
-import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -250,9 +249,6 @@ class JobState(Enum):
 
 _JOB_STATES = {state.value: state for state in JobState}
 
-# JobState.QUEUED is deprecated and has been renamed to SUBMITTED, but we keep it around for backwards compatibility
-JobState.QUEUED = JobState.SUBMITTED  # ty: ignore[missing-attribute]
-
 
 @dataclass(order=True, frozen=True)
 class ExecutionStats:
@@ -347,27 +343,6 @@ class Job:
             progress=[progress.to_message() for progress in self.progress],
             execution_stats=self.execution_stats.to_message(),
         )
-
-    @property
-    def canceled(self) -> bool:
-        warnings.warn(
-            "The canceled property on a job has been deprecated, and will be removed in a future version. "
-            "Use job.state == JobState.CANCELED, or job.state == JobState.FAILED instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        # the deprecated canceled property was also true for failed jobs, so we keep that behavior
-        return self.state in (JobState.CANCELED, JobState.FAILED)
-
-    @property
-    def started_at(self) -> datetime | None:
-        warnings.warn(
-            "The started_at property on a job has been deprecated, use `job.execution_stats.first_task_started_at` "
-            "instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.execution_stats.first_task_started_at
 
 
 @dataclass(order=True)

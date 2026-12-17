@@ -14,10 +14,22 @@ if TYPE_CHECKING:
 
 
 class Runner:
-    """Registry and process-level resources for executing workflow tasks.
+    """Task registry and process-level configuration for executing Tilebox workflow tasks.
 
-    Register tasks and configure the runner before starting it. A worker runtime can execute several registered tasks
-    concurrently; task classes and configured context and cache implementations must follow their concurrency contracts.
+    Register tasks and configure caches and runner context before calling `connect_to()`.
+    Worker runtimes can execute multiple registered tasks concurrently across threads or event
+    loops, so custom `RunnerContext` state and caches must be concurrency-safe.
+
+    Args:
+        tasks: Initial `Task` subclasses to validate and register.
+        cache: Default job cache (`Cache(...)`, storage location slug or UUID, local `Path`, or
+            `obstore` store). Mutually exclusive with `caches`. Legacy `JobCache` is deprecated.
+        caches: Named job caches keyed by cache name. Mutually exclusive with `cache`.
+        context: Custom `RunnerContext` subclass instantiated once per connected runner.
+
+    Raises:
+        ValueError: If both `cache` and `caches` are specified, or any task in `tasks` is invalid
+            or duplicates an existing `(name, version)` identifier.
     """
 
     def __init__(
@@ -47,7 +59,17 @@ class Runner:
 
     @staticmethod
     def validate_task(task: type[Task]) -> TaskMeta:
-        """Validate that ``task`` is an executable :class:`Task` subclass and return its metadata."""
+        """Validate that `task` is an executable `Task` subclass and return its metadata.
+
+        Args:
+            task: `Task` subclass to inspect.
+
+        Returns:
+            `TaskMeta` containing the task's unbound identifier and executable flag.
+
+        Raises:
+            ValueError: If `task` does not implement an `execute` method or is not a valid task class.
+        """
         meta = TaskMeta.for_task(task)  # ensures that this is a valid task
         if not meta.executable:
             task_repr = task.__name__
@@ -60,7 +82,15 @@ class Runner:
         return meta
 
     def register(self, task: type[Task]) -> None:
-        """Register a task that can be executed by this runner."""
+        """Validate and register a `Task` subclass on this runner.
+
+        Args:
+            task: Executable `Task` subclass to register.
+
+        Raises:
+            ValueError: If `task` is not executable or another task with the same `(name, version)`
+                identifier is already registered.
+        """
         meta = self.validate_task(task)
         if meta.identifier in self._tasks_by_identifier:
             raise ValueError(
@@ -89,17 +119,20 @@ class Runner:
         *,
         load_cluster_environment: bool = True,
     ) -> "TaskRunner":
-        """Create a task runner connected to a Tilebox workflows client.
+        """Bind a copy of this runner definition to a Tilebox workflows `Client` and cluster.
+
+        Each returned `TaskRunner` gets an independent copy of the task registry, so registering
+        more tasks later does not affect other connections.
 
         Args:
-            client: The Tilebox workflows client to connect to.
-            cluster: The cluster to run tasks on. If not provided, the default cluster will be used.
-            load_cluster_environment: Whether to load the cluster's managed environment variables and secrets into
-                ``os.environ`` during custom ``RunnerContext`` initialization, ``run_all()``, and ``run_forever()``.
-                Defaults to ``True``.
+            client: Connected `tilebox.workflows.Client` supplying API services, credentials, and tracing.
+            cluster: Target cluster or slug. Uses the account's default cluster when `None`.
+            load_cluster_environment: When `True`, injects the cluster's managed environment
+                variables and secrets into `os.environ` during custom `RunnerContext` initialization,
+                `run_all()`, and `run_forever()`, restoring previous values on exit.
 
         Returns:
-            A task runner connected to the client's API services.
+            Connected `TaskRunner` ready for `run_all()` or `run_forever()`.
         """
         # Each connection may independently register additional tasks.
         runner = copy(self)

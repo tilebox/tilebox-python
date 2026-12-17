@@ -214,10 +214,18 @@ class AsyncInMemoryStorage:
 
 
 class InMemoryStorage:
-    """In-memory (or local-directory) stand-in for ``tilebox.storage.Client``.
+    """In-memory or local-directory stand-in for `tilebox.storage.Client` shared by sync and async clients.
 
-    Each accessed storage location slug or UUID gets its own ``obstore`` store (``MemoryStore`` by default, or
-    ``LocalStore(root / slug)`` when ``root`` is provided). Sync and async views share the same underlying stores.
+    Creates a fresh `MemoryStore` on first access for each storage location slug or UUID, or a
+    `LocalStore(root / slug)` when `root` is set. Inspect accessed locations through `opened`
+    and access the paired async client via `aio`.
+
+    Args:
+        stores: Pre-configured `Path` directories or `obstore` stores keyed by location slug or UUID.
+        root: Local base directory used to back unmapped storage locations as `LocalStore(root / slug)`.
+            When `None`, unmapped locations use in-memory stores.
+        policy: Scheme preference order used by `assets` when resolving dataset assets.
+        s3_credentials: S3 credential providers keyed by STAC authentication scheme name.
     """
 
     def __init__(

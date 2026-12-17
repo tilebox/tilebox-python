@@ -410,9 +410,9 @@ async def test_tbx_asset_shares_session_cache_with_open_obstore(
     *,
     asynchronous: bool,
 ) -> None:
-    from tilebox.datasets.assets import Asset, AssetLocation  # noqa: PLC0415
+    from tilebox.datasets.assets import Asset  # noqa: PLC0415
 
-    asset = Asset(key="doc", primary=AssetLocation.from_storage("trigger-bucket", "test.txt"))
+    asset = Asset(key="doc", primary="tbx://trigger-bucket/test.txt")
     download_dst = tmp_path / "downloaded.txt"
 
     if asynchronous:

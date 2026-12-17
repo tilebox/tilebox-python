@@ -2,7 +2,6 @@ from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from functools import partial
 from uuid import UUID
-from warnings import warn
 
 import xarray as xr
 from protobuf import Message
@@ -86,32 +85,12 @@ class DatasetClient:
         self._wire_message_type = get_message_type(dataset.type, encoded_fields=encoded_fields)
         self._field_types.update(encoded_fields)
 
-    def collections(self, availability: bool | None = None, count: bool | None = None) -> dict[str, "CollectionClient"]:
-        """
-        List the available collections in this dataset.
-
-        Args:
-            availability: Unused.
-            count: Unused.
+    def collections(self) -> dict[str, "CollectionClient"]:
+        """List all collections in this dataset with availability and datapoint counts populated.
 
         Returns:
-            A mapping from collection names to collections.
+            Mapping from collection name to `CollectionClient`.
         """
-        if availability is not None:
-            warn(
-                "The availability arg has been deprecated, and will be removed in a future version. "
-                "Collection availability information is now always returned instead",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-        if count is not None:
-            warn(
-                "The count arg has been deprecated, and will be removed in a future version. "
-                "Collection counts are now always returned instead",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-
         response = self._collections.list_collections(
             ListCollectionsRequest(
                 dataset_id=uuid_to_uuid_message(self._dataset.id), with_availability=True, with_count=True
@@ -122,13 +101,13 @@ class DatasetClient:
         return {collection.collection.name: CollectionClient(self, collection) for collection in collections}
 
     def get_or_create_collection(self, name: str) -> "CollectionClient":
-        """Get a collection by its name, or create it if it doesn't exist.
+        """Return an existing collection by name, or create an empty one if missing.
 
         Args:
-            name: The name of the collection to get or create.
+            name: Collection name within this dataset.
 
         Returns:
-            The collection with the given name.
+            Client for the existing or newly created collection.
         """
         try:
             collection = self.collection(name)
@@ -137,13 +116,13 @@ class DatasetClient:
         return collection
 
     def create_collection(self, name: str) -> "CollectionClient":
-        """Create a new collection in this dataset.
+        """Create a new empty collection in this dataset.
 
         Args:
-            name: The name of the collection to create.
+            name: Unique collection name within this dataset.
 
         Returns:
-            The created collection.
+            Client for the newly created collection.
         """
         info = CollectionInfo.from_message(
             self._collections.create_collection(
@@ -153,13 +132,16 @@ class DatasetClient:
         return CollectionClient(self, info)
 
     def collection(self, name: str) -> "CollectionClient":
-        """Get a collection by its name.
+        """Look up a collection in this dataset by name.
 
         Args:
-            collection: The name of the collection to get.
+            name: Collection name within this dataset.
 
         Returns:
-            The collection with the given name.
+            Client for the matching collection, with availability and count loaded.
+
+        Raises:
+            NotFoundError: If no collection with `name` exists in this dataset.
         """
         try:
             info = CollectionInfo.from_message(
@@ -178,10 +160,14 @@ class DatasetClient:
         return CollectionClient(self, info)
 
     def delete_collection(self, collection: "str | UUID | CollectionClient") -> None:
-        """Delete a collection.
+        """Delete a collection and all of its datapoints from this dataset.
 
         Args:
-            collection: The collection to delete or a collection name or a collection id.
+            collection: Collection client, collection UUID, or collection name. Passing a name
+                looks up the collection ID first.
+
+        Raises:
+            NotFoundError: If `collection` is a name or ID that does not exist in this dataset.
         """
         if isinstance(collection, CollectionClient):
             collection_id = collection._collection.id
@@ -202,18 +188,21 @@ class DatasetClient:
         collections: "list[str] | list[UUID] | list[Collection] | list[CollectionInfo] | list[CollectionClient] | None" = None,
         skip_data: bool = False,
     ) -> xr.Dataset:
-        """
-        Find a specific datapoint in one of the specified collections by its id.
+        """Fetch a single datapoint by ID across one or more collections.
 
         Args:
-            datapoint_id: The id of the datapoint to find.
-            collections: The collections to search in. Supports collection names, ids or collection objects.
-                If not specified, all collections in the dataset are searched.
-            skip_data: Whether to skip the actual data of the datapoint. If True, only
-                datapoint metadata is returned.
+            datapoint_id: UUID of the datapoint to fetch.
+            collections: Collections to search, given as names, UUIDs, or collection objects.
+                When `None`, searches all collections in the dataset.
+            skip_data: When `True`, returns only datapoint metadata (`time`, `id`, `ingestion_time`)
+                and omits payload fields.
 
         Returns:
-            The datapoint as an xarray dataset.
+            Scalar `xarray.Dataset` containing the matching datapoint (indexed at `time=0`).
+
+        Raises:
+            ValueError: If `datapoint_id` is not a valid UUID or a listed collection does not belong to this dataset.
+            NotFoundError: If no datapoint matches `datapoint_id` in the searched collections.
         """
         collection_ids = self._collection_ids(collections)
         try:
@@ -252,23 +241,30 @@ class DatasetClient:
         skip_data: bool = False,
         show_progress: bool | ProgressCallback = False,
     ) -> xr.Dataset:
-        """
-        Query datapoints in the specified collections and temporal extent.
+        """Query datapoints across collections using temporal, spatial, and field filters.
+
+        Pages are fetched and decoded concurrently in the background.
 
         Args:
-            collections: The collections to query in. Supports collection names, ids or collection objects.
-                If not specified, all collections in the dataset are queried.
-            temporal_extent: Omit for all time. A single timestamp matches datapoints in that millisecond.
-                Pass a two-item list or tuple for [start, end). Use None for either or both missing bounds.
-            filter: An expression over queryable dataset fields. (Optional)
-            spatial_extent: The spatial extent to query data in. (Optional)
-            skip_data: Whether to skip the actual data of the datapoint. If True, only
-                datapoint metadata is returned.
-            show_progress: Whether to show a progress bar while loading the data.
-                If a callable is specified it is used as callback to report progress percentages.
+            collections: Collections to query, given as names, UUIDs, collection objects, or the dict
+                returned by `collections()`. When `None`, queries all collections in the dataset.
+            temporal_extent: Time range to query. Omit for all time; pass a single timestamp to match
+                that millisecond, a `(start, end)` pair for half-open `[start, end)` (with `None` for
+                either unbounded side), a `TimeInterval`, or an `xarray.DataArray`/`xarray.Dataset`.
+            filter: Server-side filter built with `tilebox.datasets.field`.
+            spatial_extent: Geometry or dict (`geometry`, `mode`, `coordinate_system`) for spatial
+                filtering on spatiotemporal datasets. `mode` defaults to `"intersects"`.
+            skip_data: When `True`, returns only datapoint metadata fields and skips payload fields.
+            show_progress: Pass `True` to show a progress bar, or a callable receiving completion
+                fraction values in `[0.0, 1.0]`.
 
         Returns:
-            Matching datapoints in the given temporal and spatial extent as an xarray dataset.
+            Matching datapoints indexed along the `time` dimension, or an empty `xarray.Dataset`
+            with no variables when no datapoints match.
+
+        Raises:
+            TypeError: If `filter` is not a query `Expression`.
+            ValueError: If a listed collection does not belong to this dataset.
         """
         if filter is not None and not isinstance(filter, Expression):
             raise TypeError(f"Expected a query expression, got {type(filter).__name__}")
@@ -350,32 +346,17 @@ class CollectionClient:
         """The name of the collection."""
         return self._collection.name
 
-    def info(self, availability: bool | None = None, count: bool | None = None) -> CollectionInfo:
-        """
-        Return metadata about the datapoints in this collection.
+    def info(self) -> CollectionInfo:
+        """Return availability window and datapoint count for this collection.
 
-        Args:
-            availability: Unused.
-            count: Unused.
+        Returns cached metadata until invalidated by `ingest` or `delete`.
 
         Returns:
-            collection info for the current collection
-        """
-        if availability is not None:
-            warn(
-                "The availability arg has been deprecated, and will be removed in a future version. "
-                "Collection availability information is now always returned instead",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-        if count is not None:
-            warn(
-                "The count arg has been deprecated, and will be removed in a future version. "
-                "Collection counts are now always returned instead",
-                DeprecationWarning,
-                stacklevel=2,
-            )
+            `CollectionInfo` describing this collection's availability interval and datapoint count.
 
+        Raises:
+            NotFoundError: If the collection no longer exists when refreshing invalidated metadata.
+        """
         if self._info is None:  # only load collection info if it hasn't been loaded yet (or it has been invalidated)
             try:
                 self._info = CollectionInfo.from_message(
@@ -394,15 +375,19 @@ class CollectionClient:
         return self._info
 
     def find(self, datapoint_id: str | UUID, skip_data: bool = False) -> xr.Dataset:
-        """
-        Find a specific datapoint in this collection by its id.
+        """Fetch a single datapoint in this collection by ID.
 
         Args:
-            datapoint_id: The id of the datapoint to find
-            skip_data: Whether to skip the actual data of the datapoint. If True, only datapoint metadata is returned.
+            datapoint_id: UUID of the datapoint to fetch.
+            skip_data: When `True`, returns only datapoint metadata (`time`, `id`, `ingestion_time`)
+                and omits payload fields.
 
         Returns:
-            The datapoint as an xarray dataset
+            Scalar `xarray.Dataset` containing the matching datapoint (indexed at `time=0`).
+
+        Raises:
+            ValueError: If `datapoint_id` is not a valid UUID.
+            NotFoundError: If no datapoint matches `datapoint_id` in this collection.
         """
         try:
             datapoint = AnyMessage.from_message(
@@ -471,44 +456,6 @@ class CollectionClient:
 
         return _convert_to_dataset(pages, skip_empty_fields=skip_data, field_types=self._dataset._field_types)
 
-    def load(
-        self,
-        temporal_extent: TimeIntervalLike,
-        *,
-        skip_data: bool = False,
-        show_progress: bool | ProgressCallback = False,
-    ) -> xr.Dataset:
-        """
-        Load a range of datapoints in this collection for a specified temporal_extent.
-
-        An alias for query() without a spatial extent.
-
-        Args:
-            temporal_extent: The temporal extent to load data for.
-                Can be specified in a number of ways:
-                - TimeInterval: interval -> Use the time interval as its given
-                - DatetimeScalar: [time, time] -> Construct a TimeInterval with start and end time set to the given
-                    value and the end time inclusive
-                - tuple of two DatetimeScalar: [start, end) -> Construct a TimeInterval with the given start and
-                    end time
-                - xr.DataArray: [arr[0], arr[-1]] -> Construct a TimeInterval with start and end time set to the
-                    first and last value in the array and the end time inclusive
-                - xr.Dataset: [ds.time[0], ds.time[-1]] -> Construct a TimeInterval with start and end time set to
-                    the first and last value in the time coordinate of the dataset and the end time inclusive
-            skip_data: Whether to skip the actual data of the datapoint. If True, only datapoint metadata is returned.
-            show_progress: Whether to show a progress bar while loading the data.
-                If a callable is specified it is used as callback to report progress percentages.
-
-        Returns:
-            Matching datapoints in the given temporal extent as an xarray dataset
-        """
-        warn(
-            "collection.load(interval) is deprecated. Please use collection.query(temporal_extent=interval) instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.query(temporal_extent=temporal_extent, skip_data=skip_data, show_progress=show_progress)
-
     def query(
         self,
         *,
@@ -518,34 +465,29 @@ class CollectionClient:
         skip_data: bool = False,
         show_progress: bool | ProgressCallback = False,
     ) -> xr.Dataset:
-        """
-        Query datapoints in this collection in a specified temporal extent and an optional spatial extent.
+        """Query datapoints in this collection using temporal, spatial, and field filters.
 
         Args:
-            temporal_extent: Omit for all time. Supported inputs:
-                - TimeInterval: interval -> Use the time interval as its given
-                - A single timestamp matches datapoints in that millisecond.
-                - A two-item list or tuple selects [start, end). Use None for either or both missing bounds.
-                - xr.DataArray: [arr[0], arr[-1]] -> Construct a TimeInterval with start and end time set to the
-                    first and last value in the array and the end time inclusive
-                - xr.Dataset: [ds.time[0], ds.time[-1]] -> Construct a TimeInterval with start and end time set to
-                    the first and last value in the time coordinate of the dataset and the end time inclusive
-            filter: An expression over queryable dataset fields. (Optional)
-            spatial_extent: The spatial extent to query data in. (Optional)
-                Expected to be either a shapely geometry, or a dict with the following keys:
-                - geometry: The geometry to query by. Must be a shapely.Polygon, shapely.MultiPolygon or shapely.Point.
-                - mode: The spatial filter mode to use. Can be one of "intersects", "filter_contains_geometry", or
-                    "geometry_contains_filter". Defaults to "intersects".
-                - coordinate_system: The coordinate system to use for performing geometry calculations. Can be one
-                    of "cartesian" or "spherical".
-                Only supported for spatiotemporal datasets. Will raise an error if used for other dataset types.
-                Datapoints matching the selected spatial filter mode will be returned.
-            skip_data: Whether to skip the actual data of the datapoint. If True, only datapoint metadata is returned.
-            show_progress: Whether to show a progress bar while loading the data.
-                If a callable is specified it is used as callback to report progress percentages.
+            temporal_extent: Time range to query. Omit for all time; pass a single timestamp to match
+                that millisecond, a `(start, end)` pair for half-open `[start, end)` (with `None` for
+                either unbounded side), a `TimeInterval`, or an `xarray.DataArray`/`xarray.Dataset`
+                (spanning `[first, last]` inclusive).
+            filter: Server-side filter built with `tilebox.datasets.field`.
+            spatial_extent: Shapely geometry (`Polygon`, `MultiPolygon`, or `Point`) or dict with
+                `geometry`, optional `mode` (`"intersects"`, `"filter_contains_geometry"`, or
+                `"geometry_contains_filter"`, defaulting to `"intersects"`), and optional
+                `coordinate_system` (`"cartesian"` or `"spherical"`). Supported only on
+                spatiotemporal datasets.
+            skip_data: When `True`, returns only datapoint metadata fields and skips payload fields.
+            show_progress: Pass `True` to show a progress bar, or a callable receiving completion
+                fraction values in `[0.0, 1.0]`.
 
         Returns:
-            Matching datapoints in the given temporal and spatial extent as an xarray dataset
+            Matching datapoints indexed along the `time` dimension, or an empty `xarray.Dataset`
+            with no variables when no datapoints match.
+
+        Raises:
+            TypeError: If `filter` is not a query `Expression`.
         """
         if filter is not None and not isinstance(filter, Expression):
             raise TypeError(f"Expected a query expression, got {type(filter).__name__}")
@@ -592,23 +534,21 @@ class CollectionClient:
         *,
         show_progress: bool | ProgressCallback = False,
     ) -> list[UUID]:
-        """Ingest data into the collection.
+        """Ingest datapoints into this collection in batches of 8,192.
+
+        Every datapoint must provide a `time` field; any `id` and `ingestion_time` fields in
+        `data` are ignored and assigned by the server. Invalidates cached `info()` metadata.
 
         Args:
-            data: The data to ingest. Supported data types are:
-                - xr.Dataset: Ingest a dataset such as it is returned by the output of `collection.load()`
-                - pd.DataFrame: Ingest a pandas DataFrame, mapping the column names to the dataset fields
-                - Mapping: Ingest column-oriented fields, with one collection of values per field name
-                - Iterable of mappings: Ingest record-oriented data, with one mapping per datapoint
-            allow_existing: Whether to allow existing datapoints. Datapoints will only be overwritten if
-                all of their fields are exactly equal to already existing datapoints. Tilebox will never create
-                duplicate datapoints, but will raise an error if the datapoint already exists. Setting this to
-                `True` will not raise an error and skip the duplicate datapoints instead.
-            show_progress: Whether to show a progress bar while ingestion a large number of datapoints.
-                If a callable is specified it is used as callback to report progress percentages.
+            data: Datapoints to ingest as an `xarray.Dataset`, `pandas.DataFrame`, column-oriented
+                mapping (`{field: values}`), or iterable of record mappings (`[{field: value}, ...]`).
+            allow_existing: When `True`, skips datapoints whose fields exactly match an existing
+                datapoint in the collection. When `False`, raises an error if a datapoint already exists.
+            show_progress: Pass `True` to show a progress bar, or a callable receiving completion
+                fraction values in `[0.0, 1.0]`.
 
         Returns:
-            List of datapoint ids that were ingested.
+            UUIDs assigned to the ingested datapoints in input order.
         """
         message_type = self._dataset._wire_message_type
         messages = marshal_messages(
@@ -650,25 +590,23 @@ class CollectionClient:
         return ingested_ids
 
     def delete(self, datapoints: DatapointIDs, *, show_progress: bool | ProgressCallback = False) -> int:
-        """Delete datapoints from the collection.
+        """Delete datapoints from this collection by ID in batches of 8,192.
 
-        Datapoints are identified and deleted by their ids.
+        Invalidates cached `info()` metadata after each deleted batch.
 
         Args:
-            datapoints: The datapoints to delete. Supported types are:
-                - xr.Dataset: An xarray.Dataset containing an "id" variable/coord consisting of datapoint IDs to delete.
-                - pd.DataFrame: A pandas DataFrame containing a "id" column consisting of datapoint IDs to delete.
-                - xr.DataArray, np.ndarray, pd.Series, list[UUID]: Array of UUIDs to delete
-                - list[str], list[UUID]: List of datapoint IDs to delete
-            show_progress: Whether to show a progress bar when deleting a large number of datapoints.
-                If a callable is specified it is used as callback to report progress percentages.
+            datapoints: Datapoint IDs to delete, passed as an `xarray.Dataset` with an `"id"`
+                variable or coordinate, a `pandas.DataFrame` with an `"id"` column, or a sequence
+                or array of UUIDs or UUID strings.
+            show_progress: Pass `True` to show a progress bar, or a callable receiving completion
+                fraction values in `[0.0, 1.0]`.
 
         Returns:
-            The number of datapoints that were deleted.
+            Total number of datapoints deleted.
 
         Raises:
-            NotFoundError: If one or more of the datapoints to delete doesn't exist - no datapoints
-                will be deleted if any of the requested deletions doesn't exist.
+            NotFoundError: If any datapoint ID in a batch does not exist in this collection
+                (that batch is aborted without deleting partial entries).
         """
         datapoint_ids = extract_datapoint_ids(datapoints)
         num_deleted = 0

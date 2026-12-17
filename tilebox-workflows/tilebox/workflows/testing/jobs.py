@@ -46,7 +46,11 @@ class SubmittedJob:
 
 
 class InMemoryJobClient:
-    """In-memory stand-in for ``tilebox.workflows.jobs.JobClient``."""
+    """In-memory stand-in for `tilebox.workflows.jobs.client.JobClient` used in tests.
+
+    Round-trips submitted tasks through serialization to catch non-serializable inputs, records
+    every submission in `submitted`, and supports `find()`, `query()`, `retry()`, and `cancel()`.
+    """
 
     def __init__(self) -> None:
         self._submitted: list[SubmittedJob] = []

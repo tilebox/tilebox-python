@@ -79,14 +79,16 @@ async def test_resolution_is_offline_and_shares_stores_by_container() -> None:
         )
         assert len({id(item.store) for item in resolved}) == 1
         assert isinstance(resolved[0].store, AzureStore)
-        assert resolved[0].href == asset.primary.href
+        assert resolved[0].href == asset.href
         assert resolved[0].path == "scene/red band.tif"
         assert (await client.assets.resolve(_asset(container="modis-061"))).store is not resolved[0].store
         other_auth = _asset()
+        assert isinstance(other_auth.primary, AssetLocation)
         other_auth.primary.authentication_schemes["arbitrary-auth-name"].description = "different configuration"
         assert (await client.assets.resolve(other_auth)).store is resolved[0].store
-        public = Asset(key="preview", primary=AssetLocation(asset.primary.href))
+        public = Asset(key="preview", primary=asset.href)
         assert isinstance((await client.assets.resolve(public)).store, HTTPStore)
+        assert isinstance(asset.primary, AssetLocation)
         anonymous_azure = replace(asset, primary=replace(asset.primary, authentication_schemes={}))
         assert (await client.assets.resolve(anonymous_azure)).store is not resolved[0].store
 
@@ -103,6 +105,7 @@ async def test_resolution_is_offline_and_shares_stores_by_container() -> None:
 )
 async def test_rejects_unsupported_signing_flows(field: str, value: Any) -> None:
     asset = _asset()
+    assert isinstance(asset.primary, AssetLocation)
     flow = asset.primary.authentication_schemes["arbitrary-auth-name"].flows[0].signed_url
     assert flow is not None
     setattr(flow, field, value)
@@ -114,6 +117,7 @@ async def test_rejects_unsupported_signing_flows(field: str, value: Any) -> None
 @pytest.mark.asyncio
 async def test_selects_registered_flow_without_requiring_annotation_details() -> None:
     asset = _asset()
+    assert isinstance(asset.primary, AssetLocation)
     authentication = asset.primary.authentication_schemes["arbitrary-auth-name"]
     flow = authentication.flows[0]
     flow.key = "custom-flow-name"
@@ -152,6 +156,7 @@ async def test_selects_registered_flow_without_requiring_annotation_details() ->
 )
 async def test_rejects_href_mismatches_without_leaking_queries(href: str) -> None:
     original = _asset().primary
+    assert isinstance(original, AssetLocation)
     asset = Asset(
         key="red",
         primary=AssetLocation(href, original.storage_schemes, original.authentication_schemes),
@@ -261,6 +266,7 @@ async def test_reads_share_credentials_and_refresh_on_demand(pc_server: dict[str
 async def test_azure_uri_aliases_share_signing_for_objects_and_prefixes(pc_server: dict[str, Any]) -> None:
     client = Client()
     asset = _asset(path="scene/data.zarr")
+    assert isinstance(asset.primary, AssetLocation)
     original = await client.assets.resolve(asset)
     for href in (
         "az://modiseuwest/modis-061-cogs/scene/data.zarr",
