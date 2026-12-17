@@ -3,10 +3,13 @@ from uuid import UUID
 
 from _tilebox.pagination import Pagination as PaginationProtocol
 from _tilebox.pagination import paginated_request
-from _tilebox.uuid import uuid_to_uuid_message
+from _tilebox.uuid import uuid_message_to_optional_uuid, uuid_to_uuid_message
 from tilebox.query.id_interval import IDInterval, IDIntervalLike
 from tilebox.query.pagination import Pagination
 from tilebox.query.time_interval import TimeInterval, TimeIntervalLike
+from tilebox.storage.proto.workflows.v1.storage_location_connect import StorageLocationServiceClientSync
+from tilebox.storage.proto.workflows.v1.storage_location_pb import GetStorageLocationRequest
+from tilebox.workflows.automations.storage_event import StorageEventTask
 from tilebox.workflows.clusters.client import ClusterSlugLike, to_cluster_slug
 from tilebox.workflows.data import (
     Job,
@@ -51,6 +54,7 @@ class JobClient:
         telemetry_service: TelemetryQueryServiceClientSync,
         tracer: WorkflowTracer,
         workflow_service: WorkflowsServiceClientSync | None = None,
+        storage_location_service: StorageLocationServiceClientSync | None = None,
     ) -> None:
         """Create a new job client.
 
@@ -59,11 +63,14 @@ class JobClient:
             telemetry_service: The native client to use for job telemetry queries.
             tracer: The tracer to use for tracing.
             workflow_service: The native client used to resolve workflow references for submissions.
+            storage_location_service: The native client used to resolve storage location slugs for
+                `StorageEventTask.once(...)` submissions.
         """
         self._service = service
         self._telemetry_service = telemetry_service
         self._tracer = tracer
         self._workflow_service = workflow_service
+        self._storage_location_service = storage_location_service
 
     def submit(
         self,
@@ -74,20 +81,26 @@ class JobClient:
         *,
         workflow: WorkflowReferenceLike | None = None,
     ) -> Job:
-        """Submit a new job with the given root task(s).
+        """Submit a new workflow job with one or more root tasks.
+
+        Starts a root trace span for the job and attaches its trace context to the submission.
 
         Args:
-            job_name: The name of the job to submit.
-            root_task_or_tasks: The root task(s) for the job to submit.
-            cluster: The cluster to submit the root task of the given job to. If multiple root tasks are given, a list
-                of clusters can be provided as well, specifying the cluster for each root task. If not provided, the default
-                cluster will be used.
-            max_retries: The maximum number of retries for the root task(s) in case of failure. Defaults to 0.
-            workflow: Workflow reference or object to scope all roots to. Omission submits unscoped tasks, even when
-                called inside a scoped task. A failed reference lookup never falls back to unscoped submission.
+            job_name: Display name for the job.
+            root_task_or_tasks: Single root `Task` or nonempty list of root `Task` instances.
+            cluster: Target cluster or slug for all root tasks, or a list with one cluster per root
+                task. Uses the account's default cluster when `None`.
+            max_retries: Maximum retry attempts for each root task after failure.
+            workflow: Workflow reference or `Workflow` object to scope all root tasks to. When
+                `None`, submits unscoped tasks even when called from inside a scoped task; a
+                missing workflow reference fails instead of falling back to unscoped submission.
 
         Returns:
-            The job that was submitted.
+            Submitted `Job` with its server-assigned ID, initial state, and task summaries.
+
+        Raises:
+            ValueError: If `root_task_or_tasks` is empty or a list of `cluster` values does not
+                match the number of root tasks.
         """
         tasks = root_task_or_tasks if isinstance(root_task_or_tasks, list) else [root_task_or_tasks]
 
@@ -104,9 +117,10 @@ class JobClient:
             )
 
         workflow_id = resolve_workflow_id(workflow, self._workflow_service)
+        resolved_tasks = _resolve_storage_event_tasks(tasks, self._storage_location_service)
         task_submissions = [
             FutureTask(i, task, [], slugs[i], max_retries, optional=False, workflow_id=workflow_id)
-            for i, task in enumerate(tasks)
+            for i, task in enumerate(resolved_tasks)
         ]
         submissions_merged = merge_future_tasks_to_submissions(task_submissions, default_cluster)
         if submissions_merged is None:
@@ -120,13 +134,20 @@ class JobClient:
             return self._job_from_message(self._service.submit_job(request))
 
     def retry(self, job_or_id: JobIDLike) -> int:
-        """Retry a job.
+        """Reschedule failed tasks in a job for another attempt.
+
+        When given a job ID instead of a `Job` object, fetches the job first to link the retry
+        span to the job's trace.
 
         Args:
-            job: The job or job id to retry.
+            job_or_id: `Job` object, job UUID, or UUID string to retry.
 
         Returns:
-            Number of tasks that were retried.
+            Number of failed tasks rescheduled by the server.
+
+        Raises:
+            ValueError: If `job_or_id` is a string that is not a valid UUID.
+            NotFoundError: If no job matches `job_or_id`.
         """
         # in case we only get an ID we fetch the job here, since we need the traceparent in order to start a span
         job = self.find(_to_uuid(job_or_id)) if not isinstance(job_or_id, Job) else job_or_id
@@ -139,10 +160,17 @@ class JobClient:
             return num_rescheduled
 
     def cancel(self, job_or_id: JobIDLike) -> None:
-        """Cancel a job.
+        """Cancel a queued or running job and its unfinished tasks.
+
+        When given a job ID instead of a `Job` object, fetches the job first to link the cancel
+        span to the job's trace.
 
         Args:
-            job: The job to cancel.
+            job_or_id: `Job` object, job UUID, or UUID string to cancel.
+
+        Raises:
+            ValueError: If `job_or_id` is a string that is not a valid UUID.
+            NotFoundError: If no job matches `job_or_id`.
         """
         # in case we only get an ID we fetch the job here, since we need the traceparent in order to start a span
         job = self.find(_to_uuid(job_or_id)) if not isinstance(job_or_id, Job) else job_or_id
@@ -152,14 +180,17 @@ class JobClient:
             cancel_job.add_event("cancel_succeeded")
 
     def find(self, job_id: JobIDLike) -> Job:
-        """Find a job by id.
+        """Fetch a job by ID, or refresh an existing `Job` object with its latest state.
 
         Args:
-            job_id: The ID of the job to find. Can also be an existing job object, in which case this method acts
-                as a refresh operation to fetch the latest job details.
+            job_id: Job UUID, UUID string, or existing `Job` object to refresh.
 
         Returns:
-            The job details for the given job_id.
+            Current `Job` details including task summaries and progress.
+
+        Raises:
+            ValueError: If `job_id` is a string that is not a valid UUID.
+            NotFoundError: If no job matches `job_id`.
         """
         return self._job_from_message(
             self._service.get_job(GetJobRequest(job_id=uuid_to_uuid_message(_to_uuid(job_id))))
@@ -176,15 +207,22 @@ class JobClient:
         task_id: UUID | str | None = None,
         level: LogSeverity | LogSeverityLiteral | list[LogSeverity] | list[LogSeverityLiteral] | None = None,
     ) -> LogRecords:
-        """Query logs emitted while running a job.
+        """Fetch all telemetry log records emitted while running a job.
+
+        Paginates through all matching log pages and combines them into a single `LogRecords` list.
 
         Args:
-            job_id: The job or job id to query logs for.
-            task_id: A task id to filter logs by.
-            level: A severity level or list of severity levels to filter logs by.
+            job_id: `Job` object, job UUID, or UUID string.
+            task_id: Task UUID or UUID string to restrict logs to a single task.
+            level: Single `LogSeverity` or level name (such as `"info"`, `"warning"`, `"error"`),
+                or a list of levels to include.
 
         Returns:
-            A list of log records for the given job.
+            `LogRecords` containing all matching log entries for the job.
+
+        Raises:
+            ValueError: If `job_id` or `task_id` is an invalid UUID string, or `level` contains
+                an unrecognized severity name.
         """
 
         task_uuid = UUID(task_id) if isinstance(task_id, str) else task_id
@@ -216,14 +254,19 @@ class JobClient:
         return logs
 
     def query_spans(self, job_id: JobIDLike, *, task_id: UUID | str | None = None) -> Spans:
-        """Query spans emitted while running a job.
+        """Fetch all tracing spans recorded while running a job.
+
+        Paginates through all matching span pages and combines them into a single `Spans` list.
 
         Args:
-            job_id: The job or job id to query spans for.
-            task_id: A task id to filter spans by.
+            job_id: `Job` object, job UUID, or UUID string.
+            task_id: Task UUID or UUID string to restrict spans to a single task.
 
         Returns:
-            A list of spans for the given job.
+            `Spans` containing all matching tracing spans for the job.
+
+        Raises:
+            ValueError: If `job_id` or `task_id` is an invalid UUID string.
         """
 
         task_uuid = UUID(task_id) if isinstance(task_id, str) else task_id
@@ -245,16 +288,16 @@ class JobClient:
         return spans
 
     def display(self, job_id: JobIDLike, direction: str = "down", layout: str = "dagre", sketchy: bool = True) -> None:
-        """Create a visualization of the job as a diagram and display it in an interactive environment.
-
-        Requires an IPython environment such as a Jupyter notebook.
+        """Render a job's task dependency graph as SVG and display it inline in IPython/Jupyter.
 
         Args:
-            job_id: The job or job id to visualize.
-            direction: The direction of the diagram. Defaults to "down". See https://d2lang.com/tour/layouts/#direction
-            layout: The layout to use for the diagram. Defaults to "dagre". Currently supported layouts are
-                "dagre" and "elk". See https://d2lang.com/tour/layouts/
-            sketchy: Whether to render the diagram in a sketchy hand drawn style. Defaults to True.
+            job_id: `Job` object, job UUID, or UUID string to render.
+            direction: D2 layout direction (`"down"`, `"up"`, `"right"`, or `"left"`).
+            layout: D2 layout engine (`"dagre"` or `"elk"`).
+            sketchy: Render edges and boxes in a hand-drawn style when `True`.
+
+        Raises:
+            RuntimeError: If `IPython` is not installed.
         """
         try:
             from IPython.display import HTML, display  # noqa: PLC0415
@@ -264,17 +307,16 @@ class JobClient:
         display(HTML(self.visualize(job_id, direction, layout, sketchy)))
 
     def visualize(self, job: JobIDLike, direction: str = "down", layout: str = "dagre", sketchy: bool = True) -> str:
-        """Create a visualization of the job as a diagram.
+        """Render a job's task dependency graph as an SVG string.
 
         Args:
-            job: The job or job id to visualize.
-            direction: The direction of the diagram. Defaults to "down". See https://d2lang.com/tour/layouts/#direction
-            layout: The layout to use for the diagram. Defaults to "dagre". Currently supported layouts are
-                "dagre" and "elk". See https://d2lang.com/tour/layouts/
-            sketchy: Whether to render the diagram in a sketchy hand drawn style. Defaults to True.
+            job: `Job` object, job UUID, or UUID string to render.
+            direction: D2 layout direction (`"down"`, `"up"`, `"right"`, or `"left"`).
+            layout: D2 layout engine (`"dagre"` or `"elk"`).
+            sketchy: Render edges and boxes in a hand-drawn style when `True`.
 
         Returns:
-            Rendered SVG of the diagram.
+            UTF-8 SVG markup for the job diagram.
         """
         request = VisualizeJobRequest(
             job_id=uuid_to_uuid_message(_to_uuid(job)),
@@ -293,36 +335,28 @@ class JobClient:
         *,
         workflows: WorkflowReferenceLike | list[WorkflowReferenceLike] | None = None,
     ) -> list[Job]:
-        """List jobs matching the given filters.
+        """Query jobs across all pages matching the supplied filters.
 
         Args:
-            temporal_extent: The optional temporal extent to filter jobs by. If an IDInterval is given, jobs are filtered
-                by their job id instead of their creation time. If omitted, jobs are not filtered by time or id.
-                Can be specified in a number of ways:
-                - TimeInterval: interval -> Use the time interval as its given
-                - DatetimeScalar: [time, time] -> Construct a TimeInterval with start and end time set to the given
-                    value and the end time inclusive
-                - tuple of two DatetimeScalar: [start, end) -> Construct a TimeInterval with the given start and
-                    end time
-                - IDInterval: interval -> Use the ID interval as its given
-                - tuple of two UUIDs: [start, end) -> Construct an IDInterval with the given start and end id
-                - tuple of two strings: [start, end) -> Construct an IDInterval with the given start and end id
-                    parsed from the strings
-            automation_ids: An automation id or list of automation ids to filter jobs by.
-                If specified, only jobs created by one of the selected automations are returned.
-            job_states: A job state or list of job states to filter jobs by. If specified, only jobs in one of the
-                selected states are returned.
-            name: A name to filter jobs by. If specified, only jobs with a matching name are returned. The match is
-                case-insensitive and uses a fuzzy matching scheme.
-            task_states: A task state or list of task states to filter jobs by. If specified, only jobs that have at
-                least one task in any of the selected states are returned.
-            clusters: A cluster or list of clusters to filter jobs by. If specified, only jobs submitted to one of the
-                selected clusters are returned.
-            workflows: Workflow references or objects. Matches jobs containing any task scoped to any selected
-                workflow. Unscoped tasks do not match; omission adds no workflow restriction.
+            temporal_extent: Creation-time interval (`TimeInterval`, single timestamp, or `(start, end)`
+                pair) or job-ID interval (`IDInterval` or `(start_uuid, end_uuid)` pair). Omit to skip
+                time and ID filtering.
+            automation_ids: Single automation UUID or list of UUIDs; matches jobs triggered by any of them.
+            job_states: Single `JobState` or list of states; matches jobs in any of the listed states.
+            name: Case-insensitive fuzzy substring filter on job name.
+            task_states: Single `TaskState` or list of states; matches jobs that contain at least one
+                task in any of the listed states.
+            clusters: Single `Cluster` or explicit slug, or a list of them; matches jobs submitted to
+                any listed cluster.
+            workflows: Single workflow reference or `Workflow` object, or a list of them; matches jobs
+                containing at least one task scoped to any listed workflow. Unscoped tasks do not match;
+                omit to disable workflow filtering.
 
         Returns:
-            A list of jobs matching the given filters.
+            All matching `Job` records collected across result pages.
+
+        Raises:
+            ValueError: If `clusters` includes an empty slug string.
         """
         time_interval: TimeInterval | None = None
         id_interval: IDInterval | None = None
@@ -414,3 +448,27 @@ def _to_cluster_filter_slugs(clusters: ClusterSlugLike | list[ClusterSlugLike] |
     if any(cluster_slug == "" for cluster_slug in cluster_slugs):
         raise ValueError("Cluster filters must use explicit cluster slugs")
     return cluster_slugs
+
+
+def _resolve_storage_event_tasks(
+    tasks: list[TaskInstance],
+    storage_location_service: StorageLocationServiceClientSync | None,
+) -> list[TaskInstance]:
+    resolved_slugs: dict[str, UUID] = {}
+    resolved_tasks: list[TaskInstance] = []
+    for task in tasks:
+        if isinstance(task, StorageEventTask):
+            slug: str | None = getattr(task, "_storage_location_slug", None)
+            if slug is not None:
+                location_id = resolved_slugs.get(slug)
+                if location_id is None:
+                    if storage_location_service is None:
+                        raise ValueError("A storage location service is required to resolve storage location slugs")
+                    location = storage_location_service.get_storage_location(GetStorageLocationRequest(slug=slug))
+                    location_id = uuid_message_to_optional_uuid(location.id)
+                    if location_id is None or location_id.int == 0:
+                        raise ValueError(f"Storage location {slug!r} has no valid ID")
+                    resolved_slugs[slug] = location_id
+                task = task.once(location_id, task.trigger.object_key, task.trigger.type)  # noqa: PLW2901
+        resolved_tasks.append(task)
+    return resolved_tasks

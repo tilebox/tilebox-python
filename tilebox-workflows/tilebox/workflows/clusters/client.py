@@ -102,17 +102,17 @@ class ClusterClient:
         self._service = service
 
     def create(self, name: str, description: str | None = None, slug: str | None = None) -> Cluster:
-        """Create a new cluster with the given name.
+        """Create a new workflow cluster.
 
-        If no slug is provided, a unique cluster slug will be generated for the cluster.
+        Generates a unique slug on the server when `slug` is omitted.
 
         Args:
-            name: The  name of the cluster to create.
-            description: The description of the cluster to create.
-            slug: The slug to use for the cluster.
+            name: Display name for the cluster.
+            description: Human-readable cluster description.
+            slug: Explicit cluster slug. Auto-generated when `None`.
 
         Returns:
-            Cluster: The created cluster.
+            Created `Cluster` with its assigned slug.
         """
         request = CreateClusterRequest(name=name, description=description or "", slug=slug or "")
         return Cluster.from_message(self._service.create_cluster(request))
@@ -123,15 +123,15 @@ class ClusterClient:
         name: str | None = None,
         description: str | None = None,
     ) -> Cluster:
-        """Update a cluster by slug.
+        """Update a cluster's display name and description.
 
         Args:
-            cluster_or_slug: The cluster or slug of the cluster to update.
-            name: The new display name for the cluster. If not provided, the name is left unchanged.
-            description: The new description for the cluster. If not provided, the description is left unchanged.
+            cluster_or_slug: `Cluster` object or cluster slug to update.
+            name: New display name. Leaves the current name unchanged when `None`.
+            description: New description. Leaves the current description unchanged when `None`.
 
         Returns:
-            The updated cluster.
+            Updated `Cluster`.
         """
         request = UpdateClusterRequest(
             cluster_slug=to_cluster_slug(cluster_or_slug), name=name, description=description
@@ -139,22 +139,25 @@ class ClusterClient:
         return Cluster.from_message(self._service.update_cluster(request))
 
     def all(self) -> list[Cluster]:
-        """List all available clusters.
+        """List all clusters visible to the current account.
 
         Returns:
-            All available clusters.
+            All accessible `Cluster` records.
         """
         response = self._service.list_clusters(ListClustersRequest())
         return [Cluster.from_message(cluster) for cluster in response.clusters]
 
     def find(self, cluster_or_slug: ClusterSlugLike) -> Cluster:
-        """Find a cluster by slug.
+        """Fetch a single cluster by slug or refresh an existing `Cluster` object.
 
         Args:
-            cluster_slug: The slug of the cluster to find.
+            cluster_or_slug: `Cluster` object or cluster slug to look up.
 
         Returns:
-            The cluster for the given cluster_slug.
+            Matching `Cluster` with its current metadata and deployed workflows.
+
+        Raises:
+            NotFoundError: If no cluster matches `cluster_or_slug`.
         """
         return Cluster.from_message(
             self._service.get_cluster(GetClusterRequest(cluster_slug=to_cluster_slug(cluster_or_slug)))
@@ -171,10 +174,13 @@ class ClusterClient:
         )
 
     def delete(self, cluster_or_slug: ClusterSlugLike) -> None:
-        """Delete a cluster by slug.
+        """Delete a cluster identified by a `Cluster` object or slug.
 
         Args:
-            cluster_slug: The slug of the cluster to delete.
+            cluster_or_slug: `Cluster` object or cluster slug to delete.
+
+        Raises:
+            NotFoundError: If no cluster matches `cluster_or_slug`.
         """
         self._service.delete_cluster(DeleteClusterRequest(cluster_slug=to_cluster_slug(cluster_or_slug)))
 

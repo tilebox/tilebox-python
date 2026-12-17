@@ -138,25 +138,6 @@ def test_heavy_imports_are_lazy() -> None:
     subprocess.run([sys.executable, "-c", code], check=True)  # noqa: S603
 
 
-def test_legacy_root_timeseries_aliases_warn_and_preserve_async_identity() -> None:
-    code = """
-import warnings
-import tilebox.datasets as datasets
-from tilebox.datasets import aio
-
-for legacy, current in (("TimeseriesDataset", "DatasetClient"), ("TimeseriesCollection", "CollectionClient")):
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        alias = getattr(datasets, legacy)
-    assert alias is getattr(aio, current)
-    assert alias is not getattr(datasets, current)
-    assert len(caught) == 1
-    assert caught[0].category is DeprecationWarning
-    assert f"tilebox.datasets.aio.{current}" in str(caught[0].message)
-"""
-    subprocess.run([sys.executable, "-c", code], check=True)  # noqa: S603
-
-
 @pytest.mark.parametrize("url", [_TILEBOX_API_URL, _TILEBOX_DEV_API_URL, f"{_TILEBOX_API_URL}/"])
 @patch.dict(os.environ, {}, clear=True)
 @patch("tilebox.datasets.sync.client.Connection")

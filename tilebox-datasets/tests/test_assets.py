@@ -1,4 +1,7 @@
+from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
+from typing import assert_type
 
 import numpy as np
 import pytest
@@ -91,11 +94,14 @@ def test_real_sentinel2_fixture_decodes_to_self_contained_assets(lazy: bool) -> 
 
     assert len(assets) == 23
     red = assets["red"]
-    assert red.primary.href.endswith("/S2A_T33TWM_20161102T100149_L2A/B04.tif")
-    assert red.alternates["s3"].href == (
+    assert red.href.endswith("/S2A_T33TWM_20161102T100149_L2A/B04.tif")
+    assert isinstance(red.primary, AssetLocation)
+    s3_alternate = red.alternates["s3"]
+    assert isinstance(s3_alternate, AssetLocation)
+    assert s3_alternate.href == (
         "s3://e84-earth-search-sentinel-data/sentinel-2-c1-l2a/33/T/WM/2016/11/S2A_T33TWM_20161102T100149_L2A/B04.tif"
     )
-    assert red.alternates["s3"].storage_schemes["earth-search"].region == "us-west-2"
+    assert s3_alternate.storage_schemes["earth-search"].region == "us-west-2"
     assert red.media_type == "image/tiff; application=geotiff; profile=cloud-optimized"
     assert red.roles == frozenset({KnownAssetRole.DATA, KnownAssetRole.REFLECTANCE})
     assert red.raster == RasterProperties(scale=0.0001, offset=-0.1, spatial_resolution=10)
@@ -280,9 +286,12 @@ def test_primary_and_alternate_names_round_trip() -> None:
     assert all(not profile.has_field("default_alternate_name") for profile in compiled.access_profiles)
 
     decoded = AssetCollection.from_datapoint(_scalar(assets=compiled))
+    assert isinstance(decoded["red"].primary, AssetLocation)
     assert decoded["red"].primary.alternate_name == "HTTPS"
-    assert decoded["green"].primary.alternate_name is None
+    assert decoded["green"].primary == "https://example.com/green.tif"
+    assert isinstance(decoded["red"].alternates["s3"], AssetLocation)
     assert decoded["red"].alternates["s3"].alternate_name == "Amazon S3"
+    assert isinstance(decoded["green"].alternates["s3"], AssetLocation)
     assert decoded["green"].alternates["s3"].alternate_name == "S3 mirror"
 
 
@@ -563,7 +572,8 @@ def test_discovery_uses_descriptor_type_and_supports_overrides(lazy: bool) -> No
         AssetCollection.from_datapoint(datapoint)
 
     decoded = AssetCollection.from_datapoint(datapoint, fields={"assets": "other"})
-    assert decoded["data"].primary.href == "https://example.com/data.tif"
+    assert decoded["data"].primary == "https://example.com/data.tif"
+    assert decoded["data"].href == "https://example.com/data.tif"
     with pytest.raises(ValueError, match="not present"):
         AssetCollection.from_datapoint(datapoint, fields={"assets": "missing"})
 
@@ -585,6 +595,7 @@ def test_context_ambiguity_and_explicit_override(lazy: bool) -> None:
     with pytest.raises(ValueError, match=r"ambiguous datasets\.stac\.v1\.Storage"):
         AssetCollection.from_datapoint(datapoint)
     decoded = AssetCollection.from_datapoint(datapoint, fields={"storage": "second"})
+    assert isinstance(decoded["data"].primary, AssetLocation)
     assert decoded["data"].primary.storage_schemes["main"].region == "us-west-2"
 
 
@@ -608,6 +619,7 @@ def test_locations_reuse_generated_storage_and_authentication_messages() -> None
     location = AssetCollection.from_datapoint(_scalar(root=root, storage=storage, authentication=authentication))[
         "data"
     ].primary
+    assert isinstance(location, AssetLocation)
     scheme = location.storage_schemes["main"]
     assert scheme is scheme_message
     assert scheme.bucket == "bucket"
@@ -639,9 +651,9 @@ def test_alternate_href_absent_empty_and_nonempty_are_distinct() -> None:
         ],
     )
     decoded = AssetCollection.from_datapoint(_scalar(root=root))["data"]
-    assert decoded.alternates["inherited"].href == "https://inherited/file.tif"
-    assert decoded.alternates["empty"].href == "https://empty/"
-    assert decoded.alternates["other"].href == "https://other/different.tif"
+    assert decoded.alternates["inherited"] == "https://inherited/file.tif"
+    assert decoded.alternates["empty"] == "https://empty/"
+    assert decoded.alternates["other"] == "https://other/different.tif"
 
 
 def test_band_inheritance_is_field_by_field() -> None:
@@ -745,30 +757,52 @@ def test_asset_collection_from_fields_roundtrip() -> None:
         AssetCollection.from_fields(compiled["assets"], authentication="not-auth")  # ty: ignore[invalid-argument-type]
 
 
-def test_asset_location_from_storage_and_tbx_validation() -> None:
-    class _Location:
-        slug = "My-Drone-Bucket-01"
-
-    loc = AssetLocation.from_storage("my-bucket", "flights/2026-05-01/scene #1?.tif", alternate_name="Tilebox")
-    assert loc == AssetLocation(
-        href="tbx://my-bucket/flights/2026-05-01/scene%20%231%3F.tif",
-        alternate_name="Tilebox",
+def test_asset_string_locations_href_and_tbx_validation() -> None:
+    s3_alt = AssetLocation("s3://example-bucket/flights/2026-05-01/ortho.tif", alternate_name="AWS S3")
+    ortho = Asset(
+        key="ortho",
+        primary="tbx://My-Drone-Bucket-01/flights/2026-05-01/ortho.tif",
+        alternates={"https": "https://cdn.example.com/ortho.tif", "s3": s3_alt},
+        media_type=MediaType.CLOUD_OPTIMIZED_GEOTIFF,
     )
+    assert_type(ortho.primary, str | AssetLocation)
+    assert_type(ortho.alternates, Mapping[str, str | AssetLocation])
+    assert_type(ortho.href, str)
+    assert ortho.primary == "tbx://My-Drone-Bucket-01/flights/2026-05-01/ortho.tif"
+    assert ortho.href == "tbx://My-Drone-Bucket-01/flights/2026-05-01/ortho.tif"
+    assert ortho.alternates == {"https": "https://cdn.example.com/ortho.tif", "s3": s3_alt}
 
-    from_obj = AssetLocation.from_storage(_Location(), "flights/2026-05-01/ortho.tif")
-    assert from_obj.href == "tbx://My-Drone-Bucket-01/flights/2026-05-01/ortho.tif"
+    # Asset.href works identically whether primary is a str or an AssetLocation.
+    wrapped = Asset(
+        key="ortho",
+        primary=AssetLocation("tbx://My-Drone-Bucket-01/flights/2026-05-01/ortho.tif"),
+        alternates={"https": AssetLocation("https://cdn.example.com/ortho.tif"), "s3": s3_alt},
+        media_type=MediaType.CLOUD_OPTIMIZED_GEOTIFF,
+    )
+    assert wrapped.href == ortho.href
+
+    # Bare AssetLocation normalizes to plain str inside AssetCollection and round-trips identically.
+    from_strings = AssetCollection.from_assets([ortho])
+    from_wrapped = AssetCollection.from_assets([wrapped])
+    assert from_strings == from_wrapped
+    assert from_wrapped["ortho"].primary == "tbx://My-Drone-Bucket-01/flights/2026-05-01/ortho.tif"
+    assert from_wrapped["ortho"].alternates["https"] == "https://cdn.example.com/ortho.tif"
+    assert from_wrapped["ortho"].alternates["s3"] == s3_alt
+
+    replaced = replace(ortho, primary="tbx://My-Drone-Bucket-01/flights/2026-05-01/ortho-v2.tif")
+    assert replaced.href == "tbx://My-Drone-Bucket-01/flights/2026-05-01/ortho-v2.tif"
 
     collection = AssetCollection.from_assets(
         [
             Asset(
                 key="ortho",
-                primary=from_obj,
-                alternates={"https": AssetLocation("https://cdn.example.com/ortho.tif")},
+                primary="tbx://My-Drone-Bucket-01/flights/2026-05-01/ortho.tif",
+                alternates={"https": "https://cdn.example.com/ortho.tif"},
                 media_type=MediaType.CLOUD_OPTIMIZED_GEOTIFF,
             ),
             Asset(
                 key="thumb",
-                primary=AssetLocation.from_storage(_Location(), "flights/2026-05-01/thumb.png"),
+                primary="tbx://My-Drone-Bucket-01/flights/2026-05-01/scene%20%231%3F.png",
                 media_type=MediaType.PNG,
             ),
         ]
@@ -776,18 +810,23 @@ def test_asset_location_from_storage_and_tbx_validation() -> None:
     fields = collection.to_fields()
     assert set(fields) == {"assets"}
     assert fields["assets"].access_profiles[0].base_href == "tbx://My-Drone-Bucket-01/flights/2026-05-01/"
-    assert AssetCollection.from_fields(**fields) == collection
+    roundtrip = AssetCollection.from_fields(**fields)
+    assert roundtrip == collection
+    assert isinstance(roundtrip["ortho"].primary, str)
+    assert isinstance(roundtrip["ortho"].alternates["https"], str)
 
-    with pytest.raises(TypeError, match="slug"):
-        AssetLocation.from_storage(123, "a.tif")  # ty: ignore[invalid-argument-type]
-    with pytest.raises(TypeError, match="path"):
-        AssetLocation.from_storage("my-bucket", 123)  # ty: ignore[invalid-argument-type]
-    for bad_slug in ("", "bad_slug", "bad.slug", "a" * 101):
-        with pytest.raises(ValueError, match="slug"):
-            AssetLocation.from_storage(bad_slug, "a.tif")
-    for bad_path in ("", "/abs.tif", "../escape.tif", "a/./b.tif", "s3://bucket/a.tif", "a\x00b.tif"):
-        with pytest.raises(ValueError, match="bucket-relative"):
-            AssetLocation.from_storage("my-bucket", bad_path)
+    with pytest.raises(TypeError, match="must be a string or AssetLocation"):
+        AssetCollection.from_assets([Asset(key="bad", primary=123)])  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="alternates must be a mapping"):
+        AssetCollection.from_assets(
+            [Asset(key="bad", primary="https://example.com/a.tif", alternates=["https://example.com/b.tif"])]  # ty: ignore[invalid-argument-type]
+        )
+    with pytest.raises(TypeError, match="alternate key must be a string"):
+        AssetCollection.from_assets(
+            [Asset(key="bad", primary="https://example.com/a.tif", alternates={1: "https://example.com/b.tif"})]  # ty: ignore[invalid-argument-type]
+        )
+    with pytest.raises(TypeError, match="must be a string or AssetLocation"):
+        AssetCollection.from_assets([Asset(key="bad", primary="https://example.com/a.tif", alternates={"alt": 123})])  # ty: ignore[invalid-argument-type]
 
     for bad_href in (
         "tbx:my-bucket/a.tif",
@@ -808,7 +847,7 @@ def test_asset_location_from_storage_and_tbx_validation() -> None:
         "tbx://my-bucket/a%00b.tif",
     ):
         with pytest.raises(ValueError, match=r"tbx://|bucket-relative"):
-            AssetCollection.from_assets([Asset(key="bad", primary=AssetLocation(bad_href))])
+            AssetCollection.from_assets([Asset(key="bad", primary=bad_href)])
 
     with pytest.raises(ValueError, match="cannot specify STAC storage or authentication schemes"):
         AssetCollection.from_assets(

@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 
 class Client:
-    """Access datasets using blocking Connect RPCs."""
+    """Synchronous client for browsing, creating, and querying Tilebox datasets."""
 
     def __init__(
         self,
@@ -35,9 +35,19 @@ class Client:
         transport: Transport = "http2",
         interceptors: Sequence[Any] = (),
     ) -> None:
-        """Use Connect over HTTP/2 by default, or force HTTP/1 with transport="http1".
+        """Connect over HTTP/2 by default, or pass `transport="http1"` to force HTTP/1.1.
 
-        The legacy transport="grpc" spelling is an alias for "http2".
+        When `token` is `None`, reads `TILEBOX_API_KEY` from the environment and falls back to
+        anonymous open-data access against `https://api.tilebox.com`. Pass `token=""` to request
+        anonymous access without reading the environment.
+
+        Args:
+            url: Tilebox API base URL. Defaults to `TILEBOX_API_URL` or `"https://api.tilebox.com"`.
+            token: Tilebox API key. Defaults to `TILEBOX_API_KEY` from the environment; pass `""`
+                for anonymous access.
+            warn_if_unauthenticated: Print a notice when connecting anonymously to public open data.
+            transport: Connect transport protocol: `"http2"` (default), `"http1"`, or legacy alias `"grpc"`.
+            interceptors: Connect client interceptors applied to every RPC.
         """
         url, token, prefix = connection_options(url, token, warn_if_unauthenticated)
         self._connection = Connection(url, token, prefix, transport=transport, interceptors=interceptors)
@@ -66,7 +76,18 @@ class Client:
     def create_or_update_dataset(
         self, kind: "DatasetKind", code_name: str, fields: "list[FieldDict] | None" = None, *, name: str | None = None
     ) -> "DatasetClient":
-        """Create a dataset, or update it if the slug already exists."""
+        """Create a dataset, or update its display name and schema if `code_name` already exists.
+
+        Args:
+            kind: Dataset kind (`DatasetKind.TEMPORAL` or `DatasetKind.SPATIOTEMPORAL`).
+            code_name: Unique slug identifying the dataset.
+            fields: Custom schema field definitions. When omitted, only built-in fields for `kind` are defined.
+            name: Human-readable display name. Defaults to `code_name` on create, or keeps the
+                existing display name on update.
+
+        Returns:
+            Client bound to the created or updated dataset.
+        """
         # Imported inline to keep `import tilebox.datasets` lightweight (avoids loading numpy/pandas/xarray at import).
         from tilebox.datasets.data.datasets import Dataset, DatasetType  # noqa: PLC0415
         from tilebox.datasets.sync.dataset import DatasetClient  # noqa: PLC0415
@@ -96,7 +117,11 @@ class Client:
         return DatasetClient(self._connection, dataset)
 
     def datasets(self) -> Group:
-        """Fetch the hierarchy of accessible datasets."""
+        """List all datasets accessible to the current credentials as a navigable tree.
+
+        Returns:
+            Root `Group` whose nested attributes resolve to `DatasetClient` instances.
+        """
         # Imported inline to keep `import tilebox.datasets` lightweight.
         from tilebox.datasets.data.datasets import ListDatasetsResponse  # noqa: PLC0415
         from tilebox.datasets.sync.dataset import DatasetClient  # noqa: PLC0415
@@ -108,7 +133,17 @@ class Client:
         )
 
     def dataset(self, slug: str) -> "DatasetClient":
-        """Fetch a dataset by slug."""
+        """Look up a single dataset by its slug.
+
+        Args:
+            slug: Dataset slug, such as `"open_data.copernicus.sentinel2_msi"`.
+
+        Returns:
+            Client bound to the requested dataset.
+
+        Raises:
+            NotFoundError: If no accessible dataset matches `slug`.
+        """
         # Imported inline to keep `import tilebox.datasets` lightweight.
         from tilebox.datasets.data.datasets import Dataset  # noqa: PLC0415
         from tilebox.datasets.sync.dataset import DatasetClient  # noqa: PLC0415

@@ -3,9 +3,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from tilebox.datasets.aio.client import Client
     from tilebox.datasets.aio.dataset import CollectionClient, DatasetClient
-    from tilebox.datasets.aio.timeseries import TimeseriesCollection, TimeseriesDataset
 
-__all__ = ["Client", "CollectionClient", "DatasetClient", "TimeseriesCollection", "TimeseriesDataset"]
+__all__ = ["Client", "CollectionClient", "DatasetClient"]
 
 
 def __getattr__(name: str) -> Any:
@@ -24,14 +23,6 @@ def __getattr__(name: str) -> Any:
             from tilebox.datasets.aio.dataset import DatasetClient  # noqa: PLC0415
 
             value = DatasetClient
-        case "TimeseriesCollection":
-            from tilebox.datasets.aio.timeseries import TimeseriesCollection  # noqa: PLC0415
-
-            value = TimeseriesCollection
-        case "TimeseriesDataset":
-            from tilebox.datasets.aio.timeseries import TimeseriesDataset  # noqa: PLC0415
-
-            value = TimeseriesDataset
         case _:
             raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 

@@ -11,6 +11,17 @@ _NOT_TRIGGERED = TriggeredCronEvent(datetime.min.replace(tzinfo=UTC))
 
 
 class CronTask(Task):
+    """Base class for tasks triggered on a schedule by a cron automation.
+
+    When executed by an automation, `self.trigger` contains the `TriggeredCronEvent`
+    with the scheduled fire timestamp (`self.trigger.time`). Submitting a `CronTask`
+    directly via `JobClient.submit` raises `ValueError` unless you call `task.once()`
+    first to attach a one-off trigger timestamp.
+
+    Attributes:
+        trigger: `TriggeredCronEvent` populated when the task fires or via `once()`.
+    """
+
     def __post_init__(self) -> None:
         self.trigger = _NOT_TRIGGERED
 

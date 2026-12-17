@@ -13,6 +13,7 @@ from tilebox.datasets import Client as DatasetsClient
 from tilebox.datasets.aio import Client as AsyncDatasetsClient
 from tilebox.storage import Client as StorageClient
 from tilebox.storage.aio import Client as AsyncStorageClient
+from tilebox.storage.proto.workflows.v1.storage_location_connect import StorageLocationServiceClientSync
 from tilebox.workflows.automations.client import AutomationClient
 from tilebox.workflows.cache import CacheLike, JobCache
 from tilebox.workflows.clusters.client import ClusterClient, ClusterSlugLike, to_cluster_slug
@@ -43,6 +44,8 @@ class _ClientAuth(TypedDict):
 
 
 class Client:
+    """Entry point for managing Tilebox jobs, clusters, workflows, automations, and task runners."""
+
     def __init__(  # noqa: PLR0913
         self,
         *,
@@ -53,20 +56,23 @@ class Client:
         transport: Transport = "http2",
         interceptors: Sequence[InterceptorSync] = (),
     ) -> None:
-        """
-        Create a Tilebox workflows client.
+        """Connect to the Tilebox Workflows API over HTTP/2 by default.
+
+        Reads `TILEBOX_API_URL` and `TILEBOX_API_KEY` from the environment when `url` or `token`
+        is omitted.
 
         Args:
-            url: Tilebox API URL. If not set, uses the `TILEBOX_API_URL` environment variable,
-                or defaulting to "https://api.tilebox.com".
-            token: The API Key to authenticate with. If not set the `TILEBOX_API_KEY` environment variable will be used.
-            name: An optional name of the client, used as service.name for telemetry. If not set, defaults to
-                the service name provided by `tilebox.workflows.observability.tracing.configure_otel_tracing`,
-                or "tilebox-python" if no external tracer is configured.
-            client_id: An optional client identifier. Logging is shared across the process.
-            transport: Connect HTTP version: "http2" (default), or "http1" for proxies that block HTTP/2.
-                The legacy "grpc" spelling is an alias for "http2".
-            interceptors: Connect interceptors applied to API requests.
+            url: Tilebox API base URL. Defaults to `TILEBOX_API_URL` or `"https://api.tilebox.com"`.
+            token: Tilebox API key. Defaults to `TILEBOX_API_KEY` from the environment.
+            name: Service name attached to emitted traces (`service.name`). Defaults to the name
+                configured via `configure_otel_tracing`, or `"tilebox-python"`.
+            client_id: Unique client UUID. Generates a random UUID when omitted.
+            transport: Connect transport protocol: `"http2"` (default), `"http1"` for proxies that
+                block HTTP/2, or legacy alias `"grpc"`.
+            interceptors: Connect interceptors applied to every API request.
+
+        Raises:
+            ValueError: If connecting to `api.tilebox.com` without `token` or `TILEBOX_API_KEY`.
         """
         if url is None:
             url = os.environ.get("TILEBOX_API_URL") or "https://api.tilebox.com"
@@ -80,6 +86,7 @@ class Client:
         self._workflow_service = self._cluster_service
         self._automation_service = self._connection.client(AutomationServiceClientSync)
         self._task_service = self._connection.client(TaskServiceClientSync)
+        self._storage_location_service = self._connection.client(StorageLocationServiceClientSync)
 
         self._client_id = client_id or uuid4()
         self._name = name
@@ -105,7 +112,7 @@ class Client:
         )
 
     def close(self) -> None:
-        """Close the API connection and flush this client's tracing exporter."""
+        """Flush the client's tracing exporter and close the underlying API connection."""
         try:
             self._tracer.close()
         finally:
@@ -128,13 +135,19 @@ class Client:
         )
 
     def jobs(self) -> JobClient:
-        """Get a client for the jobs service.
+        """Return a `JobClient` for submitting, querying, retrying, canceling, and inspecting jobs.
 
         Returns:
-            A client for the jobs service.
+            `JobClient` sharing this client's connection and tracer.
         """
 
-        return JobClient(self._job_service, self._telemetry_service, self._tracer, self._workflow_service)
+        return JobClient(
+            self._job_service,
+            self._telemetry_service,
+            self._tracer,
+            self._workflow_service,
+            self._storage_location_service,
+        )
 
     def runner(  # noqa: PLR0913
         self,
@@ -146,21 +159,28 @@ class Client:
         caches: Mapping[str, CacheLike] | None = None,
         load_cluster_environment: bool = True,
     ) -> TaskRunner:
-        """Initialize a task runner.
+        """Create a `TaskRunner` connected to a cluster and ready to execute registered tasks.
+
+        Initializes runner logging, resolves `cluster`, optionally loads its managed environment
+        variables and secrets into `os.environ` during execution, and instantiates `context`.
 
         Args:
-            cluster: The cluster to run tasks on. If not provided, the default cluster will be used.
-            tasks: A list of task the runner is able to execute.
-            cache: Default job cache configuration (a storage location slug, UUID, local ``Path``, obstore store, or
-                ``Cache(...)``). Passing a legacy ``JobCache`` instance is deprecated.
-            context: The type of the runner context to use. Defaults to RunnerContext.
-            caches: Named job cache configurations. Mutually exclusive with ``cache``.
-            load_cluster_environment: Whether to load the cluster's managed environment variables and secrets into
-                ``os.environ`` during custom ``RunnerContext`` initialization, ``run_all()``, and ``run_forever()``.
-                Defaults to ``True``.
+            cluster: Target cluster or slug. Uses the account's default cluster when `None`.
+            tasks: `Task` subclasses this runner can execute.
+            cache: Default job cache (`Cache(...)`, storage location slug or UUID, local `Path`,
+                or `obstore` store). Mutually exclusive with `caches`. Legacy `JobCache` is deprecated.
+            context: Custom `RunnerContext` subclass instantiated once per runner for shared
+                resources. Defaults to `RunnerContext`.
+            caches: Named job cache configurations keyed by cache name. Mutually exclusive with `cache`.
+            load_cluster_environment: When `True`, injects the cluster's managed environment
+                variables and secrets into `os.environ` during `RunnerContext` initialization,
+                `run_all()`, and `run_forever()`, restoring previous values on exit.
 
         Returns:
-            A task runner.
+            Connected `TaskRunner` ready for `run_all()` or `run_forever()`.
+
+        Raises:
+            ValueError: If both `cache` and `caches` are set, or if `tasks` contains invalid definitions.
         """
         return self._build_runner(
             Runner(tasks=tasks, cache=cache, caches=caches, context=context),
@@ -207,29 +227,26 @@ class Client:
         )
 
     def clusters(self) -> ClusterClient:
-        """
-        Get a client for the clusters service.
+        """Return a `ClusterClient` for creating, updating, listing, and deleting clusters.
 
         Returns:
-            A client for the clusters service.
+            `ClusterClient` sharing this client's connection.
         """
         return ClusterClient(self._cluster_service)
 
     def workflows(self) -> WorkflowClient:
-        """
-        Get a client for the workflows service.
+        """Return a `WorkflowClient` for managing workflows and their releases.
 
         Returns:
-            A client for the workflows service.
+            `WorkflowClient` sharing this client's connection.
         """
         return WorkflowClient(self._workflow_service)
 
     def automations(self) -> AutomationClient:
-        """
-        Get a client for the automations service.
+        """Return an `AutomationClient` for managing cron and storage-event automations.
 
         Returns:
-            A client for the automations service.
+            `AutomationClient` sharing this client's connection.
         """
         return AutomationClient(self._automation_service, self._workflow_service)
 

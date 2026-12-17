@@ -37,13 +37,6 @@ def test_parse_spatial_filter_like(spatial_filter_like: Geometry | SpatialFilter
             assert spatial_filter.coordinate_system is not None
 
 
-def test_contains_spatial_filter_mode_is_deprecated() -> None:
-    with pytest.warns(DeprecationWarning, match='Use "filter_contains_geometry" instead'):
-        spatial_filter = SpatialFilter.parse({"geometry": box(0, 0, 1, 1), "mode": "contains"})
-
-    assert spatial_filter.mode is SpatialFilterMode.FILTER_CONTAINS_GEOMETRY
-
-
 @pytest.mark.parametrize(
     ("mode", "wire_mode"),
     [

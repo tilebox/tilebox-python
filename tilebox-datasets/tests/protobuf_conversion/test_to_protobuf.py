@@ -256,7 +256,7 @@ def test_ingest_accepts_asset_collection_and_sequence_directly() -> None:
     assets_only = _stac_message_type("AssetsOnly", storage_fields=(), auth_fields=())
     tbx_asset = Asset(
         key="ortho",
-        primary=AssetLocation.from_storage("drone-bucket", "flights/ortho.tif"),
+        primary="tbx://drone-bucket/flights/ortho.tif",
         media_type=MediaType.CLOUD_OPTIMIZED_GEOTIFF,
     )
     converted = to_messages(

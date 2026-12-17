@@ -8,8 +8,8 @@ from dataclasses import fields as dataclass_fields
 from enum import StrEnum
 from math import isnan
 from types import MappingProxyType
-from typing import Any, Literal, NotRequired, Protocol, TypedDict, TypeVar, cast, overload
-from urllib.parse import quote, unquote
+from typing import Any, Literal, NotRequired, TypedDict, TypeVar, cast, overload
+from urllib.parse import unquote
 
 import numpy as np
 import xarray as xr
@@ -64,13 +64,8 @@ _NO_COMMON = object()
 _MessageT = TypeVar("_MessageT", bound=Message[Any])
 
 
-class _HasSlug(Protocol):
-    @property
-    def slug(self) -> str: ...
-
-
 class MediaType(StrEnum):
-    """Common media types used by STAC assets and links."""
+    """Standard MIME media types for STAC assets and links."""
 
     GEOJSON = "application/geo+json"
     JSON = "application/json"
@@ -165,22 +160,22 @@ class AssetFields(TypedDict):
 
 @dataclass(frozen=True, slots=True)
 class Band:
-    """Semantic metadata for one asset band.
+    """Metadata for one band inside an `Asset`.
 
-    Asset-level defaults are inherited when an :class:`AssetCollection` is
-    constructed.
+    Unset fields inherit their defaults from the parent `Asset` when you build an
+    `AssetCollection`.
 
     Attributes:
-        name: Band name.
+        name: Band identifier, such as `"B04"`.
         description: Human-readable band description.
-        data_type: Raster data type, or ``UNSPECIFIED`` to inherit it.
-        nodata: Nodata value, or ``None`` to inherit it.
-        unit: Unit name, or ``None`` to inherit it.
-        eo: Generated Electro-Optical metadata.
-        raster: Generated Raster extension metadata.
-        classes: Generated Classification extension classes.
-        sar: Generated Synthetic-Aperture Radar metadata.
-        bitfields: Generated Classification extension bitfields, or empty to inherit them.
+        data_type: Raster data type, or `DataType.UNSPECIFIED` to inherit from the asset.
+        nodata: Nodata sentinel value, or `None` to inherit from the asset.
+        unit: Physical unit name, or `None` to inherit from the asset.
+        eo: Electro-Optical (EO) extension metadata.
+        raster: Raster extension metadata.
+        classes: Classification extension classes, or empty to inherit from the asset.
+        sar: Synthetic-Aperture Radar (SAR) extension metadata.
+        bitfields: Classification extension bitfields, or empty to inherit from the asset.
     """
 
     name: str | None = None
@@ -197,15 +192,13 @@ class Band:
 
 @dataclass(frozen=True, slots=True)
 class AssetLocation:
-    """An asset URL and its applicable access schemes.
+    """Resolved URL and access schemes for one asset location.
 
     Attributes:
-        href: Fully resolved asset href.
-        storage_schemes: Storage registry entries used by this location, keyed
-            by their exact STAC registry keys.
-        authentication_schemes: Authentication registry entries used by this
-            location, keyed by their exact STAC registry keys.
-        alternate_name: STAC alternate-assets display name.
+        href: Full asset URL, such as an `https://`, `s3://`, `gs://`, or `tbx://` URI.
+        storage_schemes: STAC storage schemes required for this location, keyed by registry name.
+        authentication_schemes: STAC authentication schemes required for this location, keyed by registry name.
+        alternate_name: Display name from the STAC alternate-assets extension, if set.
     """
 
     href: str
@@ -213,79 +206,62 @@ class AssetLocation:
     authentication_schemes: Mapping[str, AuthenticationScheme] = dataclass_field(default_factory=lambda: _EMPTY_MAPPING)
     alternate_name: str | None = None
 
-    @classmethod
-    def from_storage(
-        cls,
-        location: str | _HasSlug,
-        path: str,
-        *,
-        alternate_name: str | None = None,
-    ) -> "AssetLocation":
-        """Build a ``tbx://`` asset location pointing to a saved Tilebox storage location.
 
-        No network request or object existence check is performed.
+def _location_href(location: str | AssetLocation) -> str:
+    """Return the URL string for a plain URI or `AssetLocation`."""
+    return location if isinstance(location, str) else location.href
 
-        Args:
-            location: Saved storage location slug or a ``StorageLocation`` instance.
-            path: Bucket-relative object key.
-            alternate_name: Optional STAC alternate-assets display name.
 
-        Returns:
-            An ``AssetLocation`` with a ``tbx://<slug>/<key>`` href.
+def _as_asset_location(location: str | AssetLocation) -> AssetLocation:
+    """Normalize a plain URI string or `AssetLocation` into an `AssetLocation`."""
+    return AssetLocation(href=location) if isinstance(location, str) else location
 
-        Raises:
-            TypeError: If ``location`` is not a string or location object, or ``path`` is not a string.
-            ValueError: If the slug or relative object path is invalid.
-        """
-        if isinstance(location, str):
-            slug = location
-        elif isinstance(getattr(location, "slug", None), str):
-            slug = location.slug
-        else:
-            raise TypeError("location must be a storage location slug or a StorageLocation")
-        if not _STORAGE_SLUG_RE.fullmatch(slug):
-            raise ValueError("expected a storage location slug (1-100 letters, digits, or hyphens)")
-        if not isinstance(path, str):
-            raise TypeError("path must be a string")
-        _validate_storage_object_path(path)
-        return cls(href=f"tbx://{slug}/{quote(path, safe='/')}", alternate_name=alternate_name)
+
+def _simplify_location(location: str | AssetLocation) -> str | AssetLocation:
+    """Return a plain URI string when an `AssetLocation` carries no schemes or alternate name."""
+    if isinstance(location, str):
+        return location
+    if not location.storage_schemes and not location.authentication_schemes and location.alternate_name is None:
+        return location.href
+    return location
 
 
 @dataclass(frozen=True, slots=True)
 class Asset:
-    """A semantic asset inspired by the STAC Asset Object specification.
-
-    See https://github.com/radiantearth/stac-spec/blob/master/item-spec/item-spec.md#asset-object.
+    """Resolved metadata and locations for one STAC asset.
 
     Attributes:
-        key: Key in the STAC assets object.
-        primary: Primary asset location.
-        alternates: Alternate locations keyed by their STAC alternate-assets key.
-        media_type: Exact media type string.
-        title: Optional title.
-        description: Optional description.
-        roles: Known or custom STAC asset roles.
-        gsd: Ground sample distance in metres.
-        bands: Ordered, resolved band metadata.
+        key: Asset key within the datapoint's asset mapping.
+        primary: Primary download or object-storage location: a plain URI string (such as
+            `"tbx://<slug>/<path>"` or `"https://..."`), or an `AssetLocation` when STAC
+            `storage_schemes`, `authentication_schemes`, or `alternate_name` metadata is needed.
+        alternates: Alternate locations keyed by their STAC alternate-assets key, each as a plain
+            URI string or an `AssetLocation`.
+        media_type: Exact MIME media type string or `MediaType` member.
+        title: Human-readable asset title.
+        description: Human-readable asset description.
+        roles: Canonical `KnownAssetRole` values and custom STAC role strings.
+        gsd: Ground sample distance in meters.
+        bands: Ordered bands with asset-level defaults resolved.
         data_type: Asset-level raster data type.
-        nodata: Asset-level nodata value.
-        statistics: Generated Raster statistics.
-        unit: Asset-level unit.
-        eo: Generated Electro-Optical metadata.
-        raster: Generated Raster extension metadata.
-        projection: Generated Projection extension metadata.
-        view: Generated View extension metadata.
-        classes: Generated Classification extension classes.
-        file: Generated File extension metadata.
-        sar: Generated Synthetic-Aperture Radar metadata.
-        satellite: Generated Satellite extension metadata.
-        product: Generated Product extension metadata.
-        bitfields: Generated Classification extension bitfields.
+        nodata: Asset-level nodata sentinel value.
+        statistics: Raster statistics for the asset.
+        unit: Physical unit for pixel values.
+        eo: Electro-Optical (EO) extension metadata.
+        raster: Raster extension metadata.
+        projection: Projection extension metadata.
+        view: View geometry extension metadata.
+        classes: Classification extension classes.
+        file: File extension metadata such as size and checksums.
+        sar: Synthetic-Aperture Radar (SAR) extension metadata.
+        satellite: Satellite extension metadata.
+        product: Product extension metadata.
+        bitfields: Classification extension bitfields.
     """
 
     key: str
-    primary: AssetLocation
-    alternates: Mapping[str, AssetLocation] = dataclass_field(default_factory=lambda: _EMPTY_MAPPING)
+    primary: str | AssetLocation
+    alternates: Mapping[str, str | AssetLocation] = dataclass_field(default_factory=lambda: _EMPTY_MAPPING)
     media_type: MediaType | str | None = None
     title: str | None = None
     description: str | None = None
@@ -307,15 +283,18 @@ class Asset:
     product: ProductProperties | None = None
     bitfields: tuple[ClassificationBitField, ...] = ()
 
+    @property
+    def href(self) -> str:
+        """Primary asset URL string."""
+        return _location_href(self.primary)
+
 
 @dataclass(frozen=True, slots=True)
 class AssetCollection(Mapping[str, Asset]):  # noqa: PLW1641 - mutable mappings make the value unhashable
-    """Semantic assets belonging to exactly one dataset datapoint.
+    """Read-only mapping of `Asset` objects attached to a single dataset datapoint.
 
-    Use :meth:`from_assets` to construct and validate a semantic collection,
-    :meth:`to_fields` to compile it into optimized ingestion fields, and
-    :meth:`from_datapoint` to resolve optimized fields back into a semantic
-    collection.
+    Build a collection with `from_assets`, compile it into ingestion fields with `to_fields`,
+    or decode queried datapoints back into assets with `from_datapoint`.
     """
 
     _assets: Mapping[str, Asset]
@@ -327,26 +306,22 @@ class AssetCollection(Mapping[str, Asset]):  # noqa: PLW1641 - mutable mappings 
         *,
         fields: AssetFieldNames | None = None,
     ) -> "AssetCollection":
-        """Resolve the assets attached to one Tilebox dataset datapoint.
+        """Decode the assets attached to a single datapoint.
 
         Args:
-            datapoint: A scalar :class:`xarray.Dataset`, typically one result selected
-                from :meth:`tilebox.datasets.Dataset.query`. For a query containing
-                multiple datapoints, iterate with
-                :func:`tilebox.datasets.iter_datapoints` first.
-            fields: Optional xarray variable names for the ``assets``, ``storage``,
-                and ``authentication`` protobuf messages. Fields are normally found
-                from their concrete protobuf-py classes; specify only entries needed
-                to resolve ambiguous datasets.
+            datapoint: Scalar `xarray.Dataset` representing one datapoint, such as one yielded by
+                `iter_datapoints` or selected with `.isel(time=0)`.
+            fields: Variable-name overrides for the `assets`, `storage`, and `authentication`
+                protobuf fields. By default, variables are matched by protobuf message type; pass
+                only the keys needed when a datapoint has multiple fields of the same type.
 
         Returns:
-            A read-only, mapping-like collection keyed by asset name.
+            Read-only mapping of resolved `Asset` objects keyed by asset key.
 
         Raises:
-            TypeError: If ``datapoint`` is not an xarray dataset or a configured
-                field name is not a string.
-            ValueError: If the input is not scalar or its protobuf fields cannot be
-                discovered, validated, or resolved unambiguously.
+            TypeError: If `datapoint` is not an `xarray.Dataset` or an override field name is not a string.
+            ValueError: If `datapoint` contains more than one datapoint along `time`, has no
+                populated `Assets` field, has ambiguous protobuf fields, or references missing access profiles.
         """
         if not isinstance(datapoint, xr.Dataset):
             raise TypeError("datapoint must be an xarray.Dataset")
@@ -376,24 +351,22 @@ class AssetCollection(Mapping[str, Asset]):  # noqa: PLW1641 - mutable mappings 
 
     @classmethod
     def from_assets(cls, assets: Iterable[Asset]) -> "AssetCollection":
-        """Construct, validate, and normalize a semantic asset collection.
+        """Build, validate, and normalize an `AssetCollection` from `Asset` objects.
 
-        Known role strings are canonicalized, Band values inherit Asset
-        defaults, empty Band extension messages are normalized to absence, and
-        metadata shared by all Bands is lifted onto the Asset. Locations,
-        registries, and resulting Band profiles are validated for compilation.
+        Canonicalizes known role strings, applies asset-level defaults to bands, strips empty
+        band extension messages, lifts metadata shared across all bands onto the asset, and
+        validates locations and storage/authentication scheme registries.
 
         Args:
-            assets: Assets to materialize, validate, and normalize. Keys must be
-                nonempty and unique.
+            assets: Assets to include. Each asset must have a unique, nonempty `key`.
 
         Returns:
-            A read-only, mapping-like collection keyed by each asset's key.
+            Read-only mapping of normalized `Asset` objects keyed by asset key.
 
         Raises:
-            TypeError: If an Asset, location, Band, or role has an invalid type.
-            ValueError: If keys, locations, roles, media types, registries, or
-                Band metadata cannot be represented by the ingestion format.
+            TypeError: If an entry is not an `Asset`, or a location, band, or role has an invalid type.
+            ValueError: If keys are empty or duplicated, hrefs or roles are invalid, schemes conflict,
+                or a band has no metadata after inheritance.
         """
         materialized = list(assets)
         result: dict[str, Asset] = {}
@@ -468,21 +441,26 @@ class AssetCollection(Mapping[str, Asset]):  # noqa: PLW1641 - mutable mappings 
         storage: Storage | None = None,
         authentication: Authentication | None = None,
     ) -> AssetFields | dict[str, Assets | Storage | Authentication]:
-        """Compile the semantic collection into optimized ingestion fields.
+        """Compile this collection into compact protobuf fields ready for dataset ingestion.
+
+        Deduplicates access and band profiles, compresses common href prefixes, and merges
+        referenced storage and authentication schemes.
 
         Args:
-            fields: Optional output names for assets, storage, and authentication.
-            storage: Additional storage registry entries to retain, including
-                entries referenced only by other STAC fields such as Links.
-            authentication: Additional authentication registry entries to retain,
-                including entries referenced only by other STAC fields such as Links.
+            fields: Custom dataset field names for `assets`, `storage`, and `authentication`.
+                Defaults to `"assets"`, `"storage"`, and `"authentication"`.
+            storage: Extra storage registry entries to preserve alongside asset references
+                (for example, schemes used only by STAC `Links`).
+            authentication: Extra authentication registry entries to preserve alongside asset
+                references (for example, schemes used only by STAC `Links`).
 
         Returns:
-            A field-name mapping containing ``Assets`` and nonempty registries.
+            Mapping from dataset field names to compiled protobuf messages. Always includes the
+            `Assets` field; includes `Storage` and `Authentication` fields only when nonempty.
 
         Raises:
-            TypeError: If a configured field name is not a string.
-            ValueError: If names collide, schemes conflict, or metadata is invalid.
+            TypeError: If a field name in `fields` is not a string.
+            ValueError: If field names are unknown, empty, or collide, or if scheme definitions conflict.
         """
         overrides = _validate_field_names(fields)
         names = {**_ASSET_FIELD_DEFAULTS, **overrides}
@@ -557,7 +535,11 @@ def _validate_asset(asset: Asset) -> None:
     if not asset.key:
         raise ValueError("asset key cannot be empty")
     _validate_asset_location(asset.primary, asset.key)
+    if not isinstance(asset.alternates, Mapping):
+        raise TypeError(f"asset {asset.key!r} alternates must be a mapping")
     for alternate_key, location in asset.alternates.items():
+        if not isinstance(alternate_key, str):
+            raise TypeError(f"asset {asset.key!r} alternate key must be a string")
         if not alternate_key:
             raise ValueError(f"asset {asset.key!r} has an alternate with an empty key")
         _validate_asset_location(location, asset.key, alternate_key)
@@ -598,14 +580,15 @@ def _validate_tbx_href(href: str) -> None:
 def _validate_asset_location(location: object, asset_key: str, alternate_key: str | None = None) -> None:
     """Validate a user-supplied asset location and its href."""
     label = "primary" if alternate_key is None else f"alternate {alternate_key!r}"
-    if not isinstance(location, AssetLocation):
-        raise TypeError(f"asset {asset_key!r} {label} must be an AssetLocation")
-    if not location.href:
+    if not isinstance(location, (str, AssetLocation)):
+        raise TypeError(f"asset {asset_key!r} {label} must be a string or AssetLocation")
+    href = _location_href(location)
+    if not href:
         raise ValueError(f"asset {asset_key!r} {label} location href cannot be empty")
-    scheme, sep, _ = location.href.partition(":")
+    scheme, sep, _ = href.partition(":")
     if sep and scheme.lower() == "tbx":
-        _validate_tbx_href(location.href)
-        if location.storage_schemes or location.authentication_schemes:
+        _validate_tbx_href(href)
+        if isinstance(location, AssetLocation) and (location.storage_schemes or location.authentication_schemes):
             raise ValueError(
                 f"asset {asset_key!r} {label} tbx:// location cannot specify STAC storage or authentication schemes"
             )
@@ -618,8 +601,8 @@ def _location(
     authentication: Mapping[str, AuthenticationScheme],
     *,
     fallback_href: str | None = None,
-) -> tuple[str, AssetLocation]:
-    """Expand an access-profile reference into a URL and access metadata."""
+) -> tuple[str, str | AssetLocation]:
+    """Expand an access-profile reference into a URL string or `AssetLocation`."""
     if not source.has_field("access_profile_index"):
         raise ValueError("asset location is missing its access profile index")
     index = source.access_profile_index
@@ -629,26 +612,34 @@ def _location(
     suffix = source.href if source.has_field("href") else fallback_href
     if suffix is None:
         raise ValueError("asset location has no href and no primary href to inherit")
+    href = profile.base_href + suffix
+    alternate_name = (
+        source.alternate_name
+        if source.has_field("alternate_name")
+        else profile.default_alternate_name
+        if profile.has_field("default_alternate_name")
+        else None
+    )
+    storage_schemes = _resolve_refs(storage, profile.storage_refs, "storage")
+    authentication_schemes = _resolve_refs(authentication, profile.auth_refs, "authentication")
+    if not storage_schemes and not authentication_schemes and alternate_name is None:
+        return profile.alternate_key, href
     return profile.alternate_key, AssetLocation(
-        href=profile.base_href + suffix,
-        alternate_name=(
-            source.alternate_name
-            if source.has_field("alternate_name")
-            else profile.default_alternate_name
-            if profile.has_field("default_alternate_name")
-            else None
-        ),
-        storage_schemes=_resolve_refs(storage, profile.storage_refs, "storage"),
-        authentication_schemes=_resolve_refs(authentication, profile.auth_refs, "authentication"),
+        href=href,
+        alternate_name=alternate_name,
+        storage_schemes=storage_schemes,
+        authentication_schemes=authentication_schemes,
     )
 
 
 def _merge_registry(
-    base: Mapping[str, _MessageT], locations: Iterable[AssetLocation], attribute: _RegistryAttribute
+    base: Mapping[str, _MessageT], locations: Iterable[str | AssetLocation], attribute: _RegistryAttribute
 ) -> dict[str, _MessageT]:
     """Merge equal registry entries and reject conflicting uses of one key."""
     result = dict(base)
     for location in locations:
+        if isinstance(location, str):
+            continue
         for key, scheme in getattr(location, attribute).items():
             previous = result.get(key)
             if previous is not None and previous != scheme:
@@ -781,17 +772,19 @@ def _compile_assets(
         known_roles_list = sorted(known_roles, key=lambda role: role.value)
         custom_roles = sorted(role for role in roles if isinstance(role, str))
         primary_spec = location_specs[(asset.key, "")]
-        primary_suffix = asset.primary.href.removeprefix(primary_spec.base_href)
+        primary_location = _as_asset_location(asset.primary)
+        primary_suffix = primary_location.href.removeprefix(primary_spec.base_href)
         primary = ProtoAssetLocation(
             access_profile_index=indices[primary_spec],
             href=primary_suffix,
             alternate_name=None
-            if asset.primary.alternate_name == primary_spec.default_alternate_name
-            else asset.primary.alternate_name,
+            if primary_location.alternate_name == primary_spec.default_alternate_name
+            else primary_location.alternate_name,
         )
         alternates = []
-        for key, location in sorted(asset.alternates.items()):
+        for key, raw_location in sorted(asset.alternates.items()):
             spec = location_specs[(asset.key, key)]
+            location = _as_asset_location(raw_location)
             suffix = location.href.removeprefix(spec.base_href)
             alternates.append(
                 ProtoAssetLocation(
@@ -856,7 +849,8 @@ def _compile_access_profiles(
         if "" in asset.alternates:
             raise ValueError(f"asset {asset.key!r} has an alternate with an empty key")
         ordered = [("", asset.primary), *sorted(asset.alternates.items())]
-        for alternate_key, location in ordered:
+        for alternate_key, raw_location in ordered:
+            location = _as_asset_location(raw_location)
             if not location.href:
                 raise ValueError(f"asset {asset.key!r} location href cannot be empty")
             group = (
@@ -946,8 +940,14 @@ def _normalize_asset(asset: Asset) -> Asset:
     Band-scoped unless it was already authored on the Asset.
     """
     roles = _canonical_roles(asset.roles, asset.key)
+    primary = _simplify_location(asset.primary)
+    alternates: Mapping[str, str | AssetLocation] = (
+        MappingProxyType({key: _simplify_location(location) for key, location in asset.alternates.items()})
+        if asset.alternates
+        else _EMPTY_MAPPING
+    )
     if not asset.bands:
-        return replace(asset, roles=roles)
+        return replace(asset, primary=primary, alternates=alternates, roles=roles)
     bands = tuple(_normalize_band_extensions(_effective_band(band, asset)) for band in asset.bands)
     common_data_type = _common(band.data_type for band in bands)
     common_nodata = _common(band.nodata for band in bands)
@@ -956,6 +956,8 @@ def _normalize_asset(asset: Asset) -> Asset:
     common_bitfields = _common(band.bitfields for band in bands)
     return replace(
         asset,
+        primary=primary,
+        alternates=alternates,
         roles=roles,
         bands=bands,
         data_type=asset.data_type if common_data_type is _NO_COMMON else common_data_type,
@@ -1283,14 +1285,14 @@ def _resolve_primary_location(
     profiles: list[AssetAccessProfile],
     storage: Mapping[str, StorageScheme],
     authentication: Mapping[str, AuthenticationScheme],
-) -> tuple[AssetLocation, str | None]:
+) -> tuple[str | AssetLocation, str | None]:
     if source.primary is None:
         raise ValueError(f"asset {source.key!r} has no primary location")
     primary_suffix = source.primary.href if source.primary.has_field("href") else None
     primary_key, primary = _location(source.primary, profiles, storage, authentication)
     if primary_key:
         raise ValueError(f"asset {source.key!r} primary location uses alternate profile {primary_key!r}")
-    if not primary.href:
+    if not _location_href(primary):
         raise ValueError(f"asset {source.key!r} primary location href cannot be empty")
     return primary, primary_suffix
 
@@ -1307,7 +1309,7 @@ def _resolve_assets(
         if not source.key:
             raise ValueError("asset key cannot be empty")
         primary, primary_suffix = _resolve_primary_location(source, root.access_profiles, storage, authentication)
-        alternates: dict[str, AssetLocation] = {}
+        alternates: dict[str, str | AssetLocation] = {}
         for alternate_source in source.alternates:
             alternate_key, alternate = _location(
                 alternate_source,
@@ -1318,7 +1320,7 @@ def _resolve_assets(
             )
             if not alternate_key:
                 raise ValueError(f"asset {source.key!r} has an alternate with an empty key")
-            if not alternate.href:
+            if not _location_href(alternate):
                 raise ValueError(f"asset {source.key!r} alternate {alternate_key!r} href cannot be empty")
             if alternate_key in alternates:
                 raise ValueError(f"asset {source.key!r} has duplicate alternate key {alternate_key!r}")

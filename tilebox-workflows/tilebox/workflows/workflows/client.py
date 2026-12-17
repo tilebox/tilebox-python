@@ -38,16 +38,16 @@ class WorkflowClient:
         *,
         project_slug: str = "",
     ) -> Workflow:
-        """Create a new scoped-only workflow with the given name.
+        """Create a new scoped workflow in the current account.
 
         Args:
-            name: The name of the workflow to create.
-            summary: The short summary of the workflow to create.
-            description: The description of the workflow to create. Defaults to an empty string.
-            project_slug: Portable project name, not a remote workflow reference.
+            name: Display name for the workflow.
+            summary: Short one-line summary shown in workflow listings.
+            description: Detailed workflow description.
+            project_slug: Local project name associated with the workflow, not a remote workflow reference.
 
         Returns:
-            The created workflow.
+            Created `Workflow` with its assigned ID and reference slug.
         """
         return Workflow.from_message(
             self._service.create_workflow(
@@ -62,22 +62,25 @@ class WorkflowClient:
         )
 
     def all(self) -> list[Workflow]:
-        """List all available workflows.
+        """List all workflows visible to the current account.
 
         Returns:
-            All available workflows.
+            All accessible `Workflow` records.
         """
         response = self._service.list_workflows(ListWorkflowsRequest())
         return [Workflow.from_message(workflow) for workflow in response.workflows]
 
     def find(self, workflow_or_slug: WorkflowSlugLike) -> Workflow:
-        """Find a workflow by slug.
+        """Fetch a single workflow by reference slug or refresh an existing `Workflow` object.
 
         Args:
-            workflow_or_slug: The workflow or slug of the workflow to find.
+            workflow_or_slug: `Workflow` object or workflow reference slug.
 
         Returns:
-            The workflow for the given workflow slug.
+            Matching `Workflow` with its releases and metadata.
+
+        Raises:
+            NotFoundError: If no workflow matches `workflow_or_slug`.
         """
         return Workflow.from_message(
             self._service.get_workflow(GetWorkflowRequest(workflow_reference=to_workflow_slug(workflow_or_slug)))
@@ -90,16 +93,16 @@ class WorkflowClient:
         summary: str | None = None,
         description: str | None = None,
     ) -> Workflow:
-        """Update a workflow by slug.
+        """Update a workflow's display name, summary, or description.
 
         Args:
-            workflow_or_slug: The workflow or slug of the workflow to update.
-            name: The new display name for the workflow. If not provided, the name is left unchanged.
-            summary: The new short summary. ``None`` leaves it unchanged; ``""`` clears it.
-            description: The new description. ``None`` leaves it unchanged; ``""`` clears it.
+            workflow_or_slug: `Workflow` object or workflow reference slug.
+            name: New display name. Leaves the current name unchanged when `None`.
+            summary: New short summary. Leaves it unchanged when `None`; clears it when `""`.
+            description: New description. Leaves it unchanged when `None`; clears it when `""`.
 
         Returns:
-            The updated workflow.
+            Updated `Workflow`.
         """
         request = UpdateWorkflowRequest(
             workflow_reference=to_workflow_slug(workflow_or_slug), name=name, summary=summary, description=description
@@ -107,19 +110,25 @@ class WorkflowClient:
         return Workflow.from_message(self._service.update_workflow(request))
 
     def delete(self, workflow_or_slug: WorkflowSlugLike) -> None:
-        """Delete a workflow by slug.
+        """Delete a workflow identified by a `Workflow` object or reference slug.
 
         Args:
-            workflow_or_slug: The workflow or slug of the workflow to delete.
+            workflow_or_slug: `Workflow` object or workflow reference slug.
+
+        Raises:
+            NotFoundError: If no workflow matches `workflow_or_slug`.
         """
         self._service.delete_workflow(DeleteWorkflowRequest(workflow_reference=to_workflow_slug(workflow_or_slug)))
 
     def unpublish_release(self, workflow_or_slug: WorkflowSlugLike, release_or_id: WorkflowReleaseLike) -> None:
-        """Unpublish a workflow release.
+        """Unpublish a release so it can no longer be deployed to clusters.
 
         Args:
-            workflow_or_slug: The workflow or slug containing the release to unpublish.
-            release_or_id: The workflow release or id of the release to unpublish.
+            workflow_or_slug: `Workflow` object or reference slug owning the release.
+            release_or_id: `WorkflowRelease` object, release UUID, or UUID string.
+
+        Raises:
+            ValueError: If `release_or_id` is a string that is not a valid UUID.
         """
         self._service.unpublish_workflow_release(
             UnpublishWorkflowReleaseRequest(
@@ -134,15 +143,19 @@ class WorkflowClient:
         release_or_id: WorkflowReleaseLike,
         clusters: ClusterSlugLike | list[ClusterSlugLike] | None = None,
     ) -> WorkflowReleaseDeployment:
-        """Deploy a workflow release to clusters.
+        """Deploy a published workflow release to one or more clusters.
 
         Args:
-            workflow_or_slug: The workflow or slug containing the release to deploy.
-            release_or_id: The workflow release or id of the release to deploy.
-            clusters: The cluster or clusters to deploy the release to. If omitted, the API default cluster is used.
+            workflow_or_slug: `Workflow` object or reference slug owning the release.
+            release_or_id: `WorkflowRelease` object, release UUID, or UUID string.
+            clusters: Single `Cluster` or slug, or a list of them. Deploys to the account's
+                default cluster when `None`.
 
         Returns:
-            The deployed release and affected clusters.
+            `WorkflowReleaseDeployment` listing the deployed release and updated clusters.
+
+        Raises:
+            ValueError: If `release_or_id` is a string that is not a valid UUID.
         """
         request = DeployWorkflowReleaseRequest(
             workflow_reference=to_workflow_slug(workflow_or_slug),
@@ -157,15 +170,19 @@ class WorkflowClient:
         release_or_id: WorkflowReleaseLike,
         clusters: ClusterSlugLike | list[ClusterSlugLike] | None = None,
     ) -> WorkflowReleaseDeployment:
-        """Undeploy a workflow release from clusters.
+        """Remove a deployed workflow release from one or more clusters.
 
         Args:
-            workflow_or_slug: The workflow or slug containing the release to undeploy.
-            release_or_id: The workflow release or id of the release to undeploy.
-            clusters: The cluster or clusters to undeploy the release from. If omitted, the API default cluster is used.
+            workflow_or_slug: `Workflow` object or reference slug owning the release.
+            release_or_id: `WorkflowRelease` object, release UUID, or UUID string.
+            clusters: Single `Cluster` or slug, or a list of them. Targets the account's
+                default cluster when `None`.
 
         Returns:
-            The undeployed release and affected clusters.
+            `WorkflowReleaseDeployment` listing the release and clusters it was removed from.
+
+        Raises:
+            ValueError: If `release_or_id` is a string that is not a valid UUID.
         """
         request = UndeployWorkflowReleaseRequest(
             workflow_reference=to_workflow_slug(workflow_or_slug),

@@ -7,11 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.71.0] - 2026-12-17
+
 ### Added
 
 - `tilebox-workflows`: `Runner.connect_to()` and `Client.runner()` now load cluster environment variables and secrets
   into `os.environ` during task execution and custom `RunnerContext` init, then restore `os.environ` on exit. Pass
   `load_cluster_environment=False` to opt out (required for backends without `GetClusterRunnerEnvironment`).
+
+### Changed
+
+- `tilebox-datasets`: `Asset.primary` is now typed `str | AssetLocation` and `Asset.alternates` is
+  `Mapping[str, str | AssetLocation]`, returning plain URI strings whenever no STAC `storage_schemes`,
+  `authentication_schemes`, or `alternate_name` metadata is present, and adding a read-only `Asset.href` property for
+  the primary URL string.
+- `tilebox-workflows`: `StorageEventTask.once()` now accepts a `StorageLocation` or storage location slug in addition
+  to a `UUID`, renaming its first parameter from `storage_location_id` to `storage_location`. Slugs are resolved to a
+  `UUID` when submitted through `JobClient.submit()`.
+
+### Removed
+
+- `tilebox-datasets`: Removed `AssetLocation.from_storage()`; pass `"tbx://<slug>/<path>"` URI strings directly to
+  `Asset` or `AssetLocation` instead.
+- `tilebox-datasets`: Removed deprecated APIs: the `availability` and `count` arguments on `DatasetClient.collections()`
+  and `CollectionClient.info()`, `CollectionClient.load()` (use `query()`), the `"contains"` spatial filter mode alias
+  (use `"filter_contains_geometry"`), the `TimeseriesDataset` and `TimeseriesCollection` legacy aliases and modules
+  (use `DatasetClient` and `CollectionClient`), and `tilebox.datasets.data.TimeInterval` /
+  `tilebox.datasets.data.time_interval` (import from `tilebox.datasets.query`).
+- `tilebox-workflows`: Removed deprecated APIs: `ExecutionContext.submit_batch()` (use `submit_subtasks()`),
+  `JobState.QUEUED` (use `JobState.SUBMITTED`), `Job.canceled` (check `job.state`), and `Job.started_at` (use
+  `job.execution_stats.first_task_started_at`).
 
 ## [0.70.0] - 2026-12-11
 
@@ -799,7 +824,8 @@ the first client that does not cache data (since it's already on the local file 
 - Released under the [MIT](https://opensource.org/license/mit) license.
 - Released packages: `tilebox-datasets`, `tilebox-workflows`, `tilebox-storage`, `tilebox-grpc`
 
-[Unreleased]: https://github.com/tilebox/tilebox-python/compare/v0.70.0...HEAD
+[Unreleased]: https://github.com/tilebox/tilebox-python/compare/v0.71.0...HEAD
+[0.71.0]: https://github.com/tilebox/tilebox-python/compare/v0.70.0...v0.71.0
 [0.70.0]: https://github.com/tilebox/tilebox-python/compare/v0.69.0...v0.70.0
 [0.69.0]: https://github.com/tilebox/tilebox-python/compare/v0.68.0...v0.69.0
 [0.68.0]: https://github.com/tilebox/tilebox-python/compare/v0.67.0...v0.68.0

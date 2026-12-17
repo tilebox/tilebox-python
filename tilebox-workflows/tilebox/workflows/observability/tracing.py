@@ -124,6 +124,20 @@ class WorkflowTracer:
 
     @contextmanager
     def span(self, name: str, *args: Any, **kwargs: Any) -> Generator[OTSpan, None, None]:
+        """Start an OpenTelemetry span as the current active span.
+
+        Automatically propagates the enclosing span's `task_id` attribute onto the child span
+        when called inside a running task.
+
+        Args:
+            name: Span name displayed in traces.
+            *args: Extra positional arguments forwarded to `Tracer.start_as_current_span`.
+            **kwargs: Extra keyword arguments (such as `attributes` or `kind`) forwarded to
+                `Tracer.start_as_current_span`.
+
+        Yields:
+            Active OpenTelemetry `Span` instance.
+        """
         parent_task_id = getattr(get_current_span(), "attributes", {}).get("task_id")
         with self._tracer.start_as_current_span(name, *args, **kwargs) as span:
             if isinstance(parent_task_id, str):
@@ -240,30 +254,24 @@ def configure_otel_tracing(
     headers: dict[str, str] | None = None,
     export_interval: timedelta | None = None,
 ) -> None:
-    """
-    Configure opentelemetry tracing to a OTLP compatible endpoint.
+    """Attach an OpenTelemetry OTLP trace exporter to Tilebox workflow tracers.
 
-    This will configure a global opentelemetry tracer provider that can be used to instantiate tracers that will
-    send traces and spans to a specified endpoint using the open telemetry protocol for exporting traces and spans.
-    Each call adds an export, including for existing workflow tracers; Tilebox's API export remains installed.
-
-    Additionally, this will also configure a logging handler that will add log messages to active spans as span events.
+    Adds the exporter to the global Tilebox `TracerProvider` and updates existing `WorkflowTracer`
+    instances while keeping Tilebox's built-in API span export active. Also registers a logging
+    handler that records log messages on the active span as `log.message` span events.
 
     Args:
-        service: A service name or resource whose attributes override the Tilebox defaults.
-            Defaults to service name "tilebox-python", namespace "tilebox.workflows", the installed package version,
-            and the CLI runtime ID or a process-local UUID shared by logs and traces.
-        endpoint: The URL of the OTLP compatible endpoint to send traces and spans to. If not provided, the environment
-            variable OTEL_TRACES_ENDPOINT will be used. If that is not set either, an error will be raised.
-            OTLP compatible endpoints typically have the path name "/v1/traces". If the specified endpoint does not
-            include this path, it will be added automatically.
-        headers: A dictionary of HTTP headers to include into each request to the endpoint.
-        export_interval: The interval at which to export traces and spans to the endpoint. If not provided, the
-            environment variable OTEL_EXPORT_INTERVAL will be used. If that is not set either, the default open
-            telemetry export interval of 5s will be used.
+        service: Service name or OpenTelemetry `Resource` overriding Tilebox defaults
+            (`service.name="tilebox-python"`, namespace `"tilebox.workflows"`, installed package
+            version, and runtime/process instance ID).
+        endpoint: OTLP HTTP traces endpoint URL. Defaults to `OTEL_TRACES_ENDPOINT`. Appends
+            `"/v1/traces"` automatically when not already present.
+        headers: HTTP headers sent with every OTLP export request.
+        export_interval: Batch export interval. Defaults to `OTEL_EXPORT_INTERVAL`, or the
+            OpenTelemetry default of 5 seconds.
 
     Raises:
-        ValueError: If no endpoint is provided and no OTEL_TRACES_ENDPOINT environment variable is set.
+        ValueError: If `endpoint` is omitted and `OTEL_TRACES_ENDPOINT` is not set.
     """
     provider = _get_tilebox_tracer_provider()
     resource = _get_default_resource(service)
@@ -289,24 +297,19 @@ def configure_otel_tracing_axiom(
     dataset: str | None = None,
     api_key: str | None = None,
 ) -> None:
-    """
-    Configure opentelemetry tracing to Axiom.
+    """Attach an OpenTelemetry OTLP trace exporter targeting an Axiom dataset.
 
-    This will configure a global opentelemetry tracer provider that can be used to instantiate tracers that will
-    send traces and spans to Axiom.
+    Calls `configure_otel_tracing()` against Axiom's OTLP endpoint with `Authorization` and
+    `X-Axiom-Dataset` headers.
 
     Args:
-        service: A service name or resource whose attributes override the Tilebox defaults.
-            Defaults to service name "tilebox-python", namespace "tilebox.workflows", the installed package version,
-            and the CLI runtime ID or a process-local UUID shared by logs and traces.
-        dataset: The name of the Axiom dataset to ingest traces into. If not provided, the environment variable
-            AXIOM_TRACES_DATASET will be used. If that is not set either, an error will be raised.
-        api_key: The API key to use for authentication. If not provided, the environment variable AXIOM_API_KEY will be
-            used. If that is not set either, an error will be raised.
+        service: Service name or OpenTelemetry `Resource` overriding Tilebox defaults.
+        dataset: Axiom dataset name. Defaults to `AXIOM_TRACES_DATASET`.
+        api_key: Axiom API token. Defaults to `AXIOM_API_KEY`.
 
     Raises:
-        ValueError: If no dataset is provided and no AXIOM_TRACES_DATASET environment variable is set
-            or no API key is provided and no AXIOM_API_KEY environment variable is set.
+        ValueError: If `dataset` (and `AXIOM_TRACES_DATASET`) or `api_key` (and `AXIOM_API_KEY`)
+            is missing.
     """
     if dataset is None:
         dataset = os.environ.get(_AXIOM_TRACES_DATASET_ENV_VAR, None)

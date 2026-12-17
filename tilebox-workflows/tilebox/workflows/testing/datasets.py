@@ -429,10 +429,11 @@ class AsyncInMemoryDatasets:
 
 
 class InMemoryDatasets:
-    """Fixture-backed stand-in for ``tilebox.datasets.Client`` shared across sync and async clients.
+    """Fixture-backed stand-in for `tilebox.datasets.Client` shared by sync and async task clients.
 
-    Seed collections with :meth:`add` and inspect recorded calls via :attr:`queries`, :attr:`finds`, and
-    :attr:`ingested`.
+    Register collection fixtures with `add(dataset_slug, collection_name, query=..., by_id=...)`,
+    access the paired async client via `aio`, and assert on recorded calls via `queries`, `finds`,
+    and `ingested`.
     """
 
     def __init__(self) -> None:

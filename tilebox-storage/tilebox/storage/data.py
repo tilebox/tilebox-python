@@ -149,14 +149,16 @@ def _reference_from_message(reference: pb.StorageLocationReference) -> StorageLo
 
 @dataclass(frozen=True, slots=True)
 class StorageLocation:
-    """Metadata for a saved storage location.
+    """Metadata for a configured Tilebox storage location.
 
     Attributes:
         id: Stable location UUID.
-        slug: Name used to look up the location in the API.
-        name: Display name.
-        reference: Provider coordinates without stored credentials, or ``None`` for unrecognized provider types.
-        default_prefix: Starting folder for browsing, or an empty string for the root. Object keys stay bucket-relative.
+        slug: URL-safe slug used to address the location in API calls and `tbx://` hrefs.
+        name: Human-readable display name.
+        reference: Provider bucket/prefix coordinates without credentials, or `None` if the
+            provider type is unrecognized by this client version.
+        default_prefix: Default folder prefix for browsing, or `""` for the bucket root.
+            Object paths passed to storage methods remain bucket-relative.
     """
 
     id: UUID
@@ -200,16 +202,16 @@ class TriggeredJob:
 
 @dataclass(frozen=True, slots=True)
 class StorageSubscriptionEvent:
-    """An object event received by a storage subscription.
+    """Object change event delivered to a storage location subscription.
 
     Attributes:
-        id: Event UUID, usable as a ``list_events`` cursor.
-        object_key: Bucket-relative key of the affected object.
-        type: Kind of storage event.
-        event_time: Time reported by the provider, if available.
-        received_at: Time Tilebox received the event.
-        triggered_jobs: Jobs submitted in response to this event.
-        storage_subscription_id: UUID of the subscription that received the event.
+        id: Event UUID, usable as `starting_after` in `Client.list_events`.
+        object_key: Bucket-relative key of the created or modified object.
+        type: Event type reported by the subscription.
+        event_time: Timestamp reported by the cloud storage provider, or `None` if unavailable.
+        received_at: Timestamp when Tilebox ingested the event.
+        triggered_jobs: Workflow jobs submitted in response to this event.
+        storage_subscription_id: UUID of the subscription that recorded the event.
     """
 
     id: UUID

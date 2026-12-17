@@ -46,7 +46,17 @@ def _current_span_attributes() -> dict[str, str]:
 
 
 class StructuredLogger:
-    """Structured records backed by stdlib logging, with optional current-span attributes."""
+    """Structured logger backed by Python's `logging` module with automatic trace correlation.
+
+    Accepts keyword attributes on `debug()`, `info()`, `warning()`, `error()`, `exception()`,
+    `critical()`, and `log()`, merges them with attributes bound via `bind()`, and automatically
+    attaches `trace_id` and `span_id` from any active OpenTelemetry span. Tasks access a
+    pre-configured instance via `context.logger`.
+
+    Args:
+        logger: Underlying `logging.Logger` that emits records.
+        attributes: Default key-value attributes attached to every emitted record.
+    """
 
     def __init__(self, logger: logging.Logger, attributes: dict[str, Any] | None = None) -> None:
         self._logger = logger

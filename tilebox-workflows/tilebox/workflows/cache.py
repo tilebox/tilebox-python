@@ -86,7 +86,12 @@ _MISSING: Any = object()
 
 
 class CacheCodec(Protocol):
-    """Cache serializer. Optionally implement ``loads_typed(data, target_type)`` to decode and validate a type."""
+    """Protocol for custom job-cache entry serializers.
+
+    Implement `dumps(value) -> bytes` and `loads(data) -> Any`. Optionally implement
+    `loads_typed(data, target_type)` to decode and validate entries when callers pass
+    `type=...` to `get()`.
+    """
 
     def dumps(self, value: Any) -> bytes: ...
 
@@ -235,21 +240,28 @@ def _resolve_codec(codec: CacheCodecLike) -> CacheCodec:
 class Cache:
     """Configuration for a job-scoped workflow runner cache.
 
-    Constructing a ``Cache`` performs only local validation and no network I/O. When ``target`` is a saved Tilebox
-    storage location (slug or UUID), the runner lazily opens it once with write access using the runner's credentials.
+    Performs local validation only and no network I/O at construction time. When `target` is a
+    saved Tilebox storage location (slug or UUID), the runner lazily opens it once with write
+    access using the runner's credentials.
 
     Args:
-        target: Saved Tilebox storage location slug/UUID, local ``Path`` directory (opened lazily as a ``LocalStore``
-            with ``mkdir=True``), or writable ``obstore`` store (such as ``MemoryStore()``).
-        prefix: Leading path prefix inside the bucket/store. Defaults to ``"jobs"``; pass ``""`` for bucket root.
-        codec: Entry serializer: ``"msgspec"`` (default, raw ``bytes`` plus JSON/dataclasses), ``"cloudpickle"``
-            (opt-in, requires ``cloudpickle`` installed, trusted writers only), or a custom ``CacheCodec`` implementing
-            ``dumps(value) -> bytes`` and ``loads(data) -> Any``.
+        target: Saved Tilebox storage location slug or UUID, local `Path` directory (opened lazily
+            as a `LocalStore` with `mkdir=True`), or writable `obstore` store such as `MemoryStore()`.
+        prefix: Relative POSIX prefix inside the bucket or store. Defaults to `"cache"`; pass `""`
+            to store jobs at the root.
+        codec: Entry serializer: `"msgspec"` (default, raw `bytes` plus JSON/dataclasses),
+            `"cloudpickle"` (opt-in for trusted writers, requires the `cloudpickle` package), or a
+            custom `CacheCodec` implementing `dumps(value) -> bytes` and `loads(data) -> Any`.
+
+    Raises:
+        TypeError: If `target` or `codec` has an unsupported type.
+        ValueError: If `target` is an invalid slug or Nil UUID, `prefix` is not a clean relative
+            POSIX path, or `codec` is an unknown string name.
     """
 
     target: CacheTarget
     _: KW_ONLY
-    prefix: str = "jobs"
+    prefix: str = "cache"
     codec: CacheCodecLike = "msgspec"
 
     def __post_init__(self) -> None:
@@ -603,7 +615,19 @@ def _listed_names(result: "ListResult[Sequence[ObjectMeta]]", prefix: str, *, gr
 
 
 class CacheGroup:
-    """Synchronous key-value view over a job cache or nested group."""
+    """Synchronous key-value view over a job cache or nested subgroup.
+
+    Supports mapping operations (`key in cache`, `cache[key]`, `cache[key] = value`,
+    `del cache[key]`) as well as typed `get()` and nested `group()` namespaces. Instances are
+    obtained from `context.cache`, `context.caches[name]`, or `CacheGroup.group()` rather than
+    constructed directly.
+
+    Args:
+        registry: Internal cache registry managing backends and codecs.
+        cache_name: Configured cache name within the runner.
+        job_id: Job UUID isolating entries to a single job.
+        entries_prefix: Relative storage prefix under which this group's entries are stored.
+    """
 
     def __init__(self, registry: _CacheRegistry, cache_name: str, job_id: UUID, entries_prefix: str) -> None:
         self._registry = registry
@@ -680,11 +704,26 @@ class CacheGroup:
     def get(self, key: str, default: Any = ..., *, type: Any) -> Any: ...
 
     def get(self, key: str, default: Any = _MISSING, *, type: Any = _MISSING) -> Any:  # noqa: A002
-        """Read and decode a cache entry.
+        """Read and decode a cache entry by key.
 
-        Raises ``KeyError`` if the key does not exist and no ``default`` is provided. When ``type`` is given with the
-        default ``"msgspec"`` codec, JSON payloads are decoded directly into ``type`` (including dataclasses and
-        generic containers).
+        When `type` is provided and the configured codec implements `loads_typed` (such as the
+        default `"msgspec"` codec), decodes JSON payloads directly into `type`, including
+        dataclasses and generic containers.
+
+        Args:
+            key: Clean relative POSIX key path within this group.
+            default: Fallback value returned when `key` does not exist. Omit to raise `KeyError`
+                on missing keys.
+            type: Target Python type for typed decoding when supported by the codec.
+
+        Returns:
+            Decoded entry value when `key` exists, or `default` when `key` is missing and
+            `default` was provided.
+
+        Raises:
+            KeyError: If `key` does not exist and no `default` was supplied.
+            ValueError: If `key` is not a valid relative POSIX path or the stored bytes do not
+                match the configured codec format.
         """
         import obstore  # noqa: PLC0415
 
@@ -701,7 +740,17 @@ class CacheGroup:
         return _decode_value(self._codec(), raw, type)
 
     def group(self, name: str) -> "CacheGroup":
-        """Return a lazy view over a nested subgroup without making a network request."""
+        """Return a lazy view over a nested subgroup without making a network request.
+
+        Args:
+            name: Clean relative POSIX subgroup name or path.
+
+        Returns:
+            `CacheGroup` scoped to `<current_prefix>/<name>`.
+
+        Raises:
+            ValueError: If `name` is empty or not a valid relative POSIX path.
+        """
         validated = _validate_relative_path(name, allow_empty=False, label="group name")
         return CacheGroup(self._registry, self._cache_name, self._job_id, f"{self._entries_prefix}/{validated}")
 
@@ -718,15 +767,31 @@ class CacheGroup:
         yield from _listed_names(result, self._entries_prefix, groups=groups)
 
     def keys(self) -> Iterator[str]:
-        """List the immediate entries when iteration starts, without downloading values."""
+        """List immediate entry keys in this group without downloading their values.
+
+        Yields nothing if the group prefix does not exist yet.
+
+        Yields:
+            Entry key names directly under this group.
+        """
         return self._names(groups=False)
 
     def groups(self) -> Iterator[str]:
-        """Yield immediate subgroup names in this group."""
+        """List immediate subgroup names nested under this group.
+
+        Yields nothing if the group prefix does not exist yet.
+
+        Yields:
+            Direct child subgroup names relative to this group.
+        """
         return self._names(groups=True)
 
     def items(self) -> Iterator[tuple[str, Any]]:
-        """Yield ``(key, value)`` pairs for immediate entries, fetching each value on demand."""
+        """Iterate over immediate `(key, value)` pairs in this group, fetching each value on demand.
+
+        Yields:
+            Tuples of `(key, decoded_value)` for every direct entry in this group.
+        """
         for key in self.keys():
             yield key, self[key]
 
@@ -735,20 +800,37 @@ class CacheGroup:
 
 
 class CacheView(CacheGroup):
-    """Root job-scoped synchronous cache view exposed via ``context.cache`` and ``context.caches[name]``."""
+    """Root job-scoped synchronous cache view exposed via `context.cache` and `context.caches[name]`."""
 
     def __init__(self, registry: _CacheRegistry, cache_name: str, job_id: UUID, job_root: str) -> None:
         super().__init__(registry, cache_name, job_id, f"{job_root}/entries")
         self._raw_prefix = f"{job_root}/raw"
 
     def open_store(self) -> ObjectStore:
-        """Return an ``obstore`` store scoped to this job's raw object namespace."""
+        """Open a raw `obstore` `ObjectStore` scoped to this job's binary file namespace.
+
+        Objects written to this store live under `<job_root>/raw`, separate from key-value cache
+        entries stored under `<job_root>/entries`.
+
+        Returns:
+            Writable `obstore` `ObjectStore` prefixed to this job's raw object namespace.
+        """
         backend = self._registry.backend(self._cache_name)
         return backend.raw_store_for_job(self._job_id, self._raw_prefix)
 
 
 class AsyncCacheGroup:
-    """Asynchronous key-value view over a job cache or nested group."""
+    """Asynchronous key-value view over a job cache or nested subgroup.
+
+    Instances are obtained from `context.aio.cache`, `context.aio.caches[name]`, or
+    `AsyncCacheGroup.group()` rather than constructed directly.
+
+    Args:
+        registry: Internal cache registry managing backends and codecs.
+        cache_name: Configured cache name within the runner.
+        job_id: Job UUID isolating entries to a single job.
+        entries_prefix: Relative storage prefix under which this group's entries are stored.
+    """
 
     def __init__(self, registry: _CacheRegistry, cache_name: str, job_id: UUID, entries_prefix: str) -> None:
         self._registry = registry
@@ -767,6 +849,17 @@ class AsyncCacheGroup:
         return self._registry.codec(self._cache_name)
 
     async def contains(self, key: str) -> bool:
+        """Check whether an entry exists at `key` using an object-store HEAD request.
+
+        Args:
+            key: Clean relative POSIX key path within this group.
+
+        Returns:
+            `True` if an entry exists at `key`, `False` otherwise.
+
+        Raises:
+            ValueError: If `key` is empty or not a valid relative POSIX path.
+        """
         import obstore  # noqa: PLC0415
 
         path = self._entry_path(key)
@@ -780,6 +873,17 @@ class AsyncCacheGroup:
         return True
 
     async def set(self, key: str, value: Any) -> None:
+        """Encode `value` with this cache's codec and store it at `key`.
+
+        Overwrites any existing entry at `key`.
+
+        Args:
+            key: Clean relative POSIX key path within this group.
+            value: Raw `bytes` or any value supported by the configured cache codec.
+
+        Raises:
+            ValueError: If `key` is empty or not a valid relative POSIX path.
+        """
         import obstore  # noqa: PLC0415
 
         path = self._entry_path(key)
@@ -789,8 +893,15 @@ class AsyncCacheGroup:
     async def delete(self, key: str) -> None:
         """Delete a cache entry asynchronously.
 
-        Raises ``KeyError`` if the store reports the key as missing (S3-compatible stores treat missing-key deletes
-        as idempotent no-ops).
+        S3-compatible object stores treat deleting a missing key as a no-op; backends that report
+        missing keys (such as local or memory stores) raise `KeyError`.
+
+        Args:
+            key: Clean relative POSIX key path within this group.
+
+        Raises:
+            KeyError: If the backing store reports that `key` does not exist.
+            ValueError: If `key` is empty or not a valid relative POSIX path.
         """
         import obstore  # noqa: PLC0415
 
@@ -824,9 +935,24 @@ class AsyncCacheGroup:
     async def get(self, key: str, default: Any = _MISSING, *, type: Any = _MISSING) -> Any:  # noqa: A002
         """Read and decode a cache entry asynchronously.
 
-        Raises ``KeyError`` if the key does not exist and no ``default`` is provided. When ``type`` is given with the
-        default ``"msgspec"`` codec, JSON payloads are decoded directly into ``type`` (including dataclasses and
-        generic containers).
+        When `type` is provided and the configured codec implements `loads_typed` (such as the
+        default `"msgspec"` codec), decodes JSON payloads directly into `type`, including
+        dataclasses and generic containers.
+
+        Args:
+            key: Clean relative POSIX key path within this group.
+            default: Fallback value returned when `key` does not exist. Omit to raise `KeyError`
+                on missing keys.
+            type: Target Python type for typed decoding when supported by the codec.
+
+        Returns:
+            Decoded entry value when `key` exists, or `default` when `key` is missing and
+            `default` was provided.
+
+        Raises:
+            KeyError: If `key` does not exist and no `default` was supplied.
+            ValueError: If `key` is not a valid relative POSIX path or the stored bytes do not
+                match the configured codec format.
         """
         import obstore  # noqa: PLC0415
 
@@ -844,7 +970,17 @@ class AsyncCacheGroup:
         return _decode_value(self._codec(), raw, type)
 
     def group(self, name: str) -> "AsyncCacheGroup":
-        """Return a lazy async view over a nested subgroup without making a network request."""
+        """Return a lazy async view over a nested subgroup without making a network request.
+
+        Args:
+            name: Clean relative POSIX subgroup name or path.
+
+        Returns:
+            `AsyncCacheGroup` scoped to `<current_prefix>/<name>`.
+
+        Raises:
+            ValueError: If `name` is empty or not a valid relative POSIX path.
+        """
         validated = _validate_relative_path(name, allow_empty=False, label="group name")
         return AsyncCacheGroup(self._registry, self._cache_name, self._job_id, f"{self._entries_prefix}/{validated}")
 
@@ -862,15 +998,31 @@ class AsyncCacheGroup:
             yield name
 
     def keys(self) -> AsyncIterator[str]:
-        """List the immediate entries when iteration starts, without downloading values."""
+        """List immediate entry keys in this group without downloading their values.
+
+        Yields nothing if the group prefix does not exist yet.
+
+        Yields:
+            Entry key names directly under this group.
+        """
         return self._names(groups=False)
 
     def groups(self) -> AsyncIterator[str]:
-        """Yield immediate subgroup names in this group."""
+        """List immediate subgroup names nested under this group.
+
+        Yields nothing if the group prefix does not exist yet.
+
+        Yields:
+            Direct child subgroup names relative to this group.
+        """
         return self._names(groups=True)
 
     async def items(self) -> AsyncIterator[tuple[str, Any]]:
-        """Yield ``(key, value)`` pairs for immediate entries, fetching each value on demand."""
+        """Iterate over immediate `(key, value)` pairs in this group, fetching each value on demand.
+
+        Yields:
+            Tuples of `(key, decoded_value)` for every direct entry in this group.
+        """
         async for key in self.keys():
             yield key, await self.get(key)
 
@@ -879,13 +1031,20 @@ class AsyncCacheGroup:
 
 
 class AsyncCacheView(AsyncCacheGroup):
-    """Root job-scoped asynchronous cache view exposed via ``context.aio.cache`` and ``context.aio.caches[name]``."""
+    """Root job-scoped asynchronous cache view exposed via `context.aio.cache` and `context.aio.caches[name]`."""
 
     def __init__(self, registry: _CacheRegistry, cache_name: str, job_id: UUID, job_root: str) -> None:
         super().__init__(registry, cache_name, job_id, f"{job_root}/entries")
         self._raw_prefix = f"{job_root}/raw"
 
     async def open_store(self) -> ObjectStore:
-        """Return an ``obstore`` store scoped to this job's raw object namespace."""
+        """Open a raw `obstore` `ObjectStore` scoped to this job's binary file namespace.
+
+        Objects written to this store live under `<job_root>/raw`, separate from key-value cache
+        entries stored under `<job_root>/entries`.
+
+        Returns:
+            Writable `obstore` `ObjectStore` prefixed to this job's raw object namespace.
+        """
         backend = await self._registry.backend_async(self._cache_name)
         return await asyncio.to_thread(backend.raw_store_for_job, self._job_id, self._raw_prefix)

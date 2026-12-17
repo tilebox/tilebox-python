@@ -7,10 +7,16 @@ from hypothesis.stateful import Bundle, RuleBasedStateMachine, consumes, rule
 from tests.tasks_data import jobs
 
 from _tilebox.errors import NotFoundError
+from _tilebox.tilebox.v1.id_pb import ID
 from tilebox.datasets.query.id_interval import IDInterval
 from tilebox.datasets.query.pagination import Pagination
 from tilebox.datasets.query.time_interval import datetime_to_timestamp
 from tilebox.datasets.uuid import uuid_message_to_optional_uuid
+from tilebox.storage import StorageEventType, StorageLocation
+from tilebox.storage.proto.workflows.v1.storage_location_connect import StorageLocationServiceClientSync
+from tilebox.storage.proto.workflows.v1.storage_location_pb import GetStorageLocationRequest
+from tilebox.storage.proto.workflows.v1.storage_location_pb import StorageLocation as StorageLocationMessage
+from tilebox.workflows.automations import StorageEventTask
 from tilebox.workflows.data import (
     Job,
     JobState,
@@ -47,6 +53,13 @@ from tilebox.workflows.v1.workflows_pb import Workflow as WorkflowMessage
 
 
 class DummyTask(Task):
+    def execute(self, context: ExecutionContext) -> None:
+        _ = context
+
+
+class DummyStorageEventTask(StorageEventTask):
+    label: str
+
     def execute(self, context: ExecutionContext) -> None:
         _ = context
 
@@ -304,6 +317,144 @@ def test_submit_invalid_workflow_never_falls_back_to_unscoped(selection: str) ->
         client.submit("must not submit", DummyTask(), workflow=selected)
     assert not mock_service.jobs
     assert not mock_service.submit_requests
+
+
+def test_submit_resolves_storage_event_task_slugs_once_per_slug() -> None:
+    archive_id = uuid4()
+    other_id = uuid4()
+    locations_by_slug = {
+        "scene-archive": StorageLocationMessage(id=uuid_to_uuid_message(archive_id), slug="scene-archive"),
+        "other-bucket": StorageLocationMessage(id=uuid_to_uuid_message(other_id), slug="other-bucket"),
+    }
+
+    def get_location(request: GetStorageLocationRequest) -> StorageLocationMessage:
+        if request.slug not in locations_by_slug:
+            raise NotFoundError(f"Storage location {request.slug!r} not found")
+        return locations_by_slug[request.slug]
+
+    storage_service = MagicMock(spec=StorageLocationServiceClientSync)
+    storage_service.get_storage_location.side_effect = get_location
+    mock_service = MockJobService()
+    client = JobClient(
+        MagicMock(spec=JobServiceClientSync, wraps=mock_service),
+        MagicMock(),
+        NoopWorkflowTracer(),
+        storage_location_service=storage_service,
+    )
+
+    first = DummyStorageEventTask("a").once("scene-archive", "2026/a.tif", StorageEventType.CREATED)
+    second = DummyStorageEventTask("b").once("scene-archive", "2026/b.tif", StorageEventType.CREATED)
+    third = DummyStorageEventTask("c").once("other-bucket", "2026/c.tif", StorageEventType.UNSPECIFIED)
+    direct_location = StorageLocation(id=uuid4(), slug="direct", name="Direct", reference=None)
+    fourth = DummyStorageEventTask("d").once(direct_location, "2026/d.tif")
+
+    client.submit("storage backfill", [first, second, third, fourth])
+
+    assert [call.args[0].slug for call in storage_service.get_storage_location.call_args_list] == [
+        "scene-archive",
+        "other-bucket",
+    ]
+    submissions = mock_service.submit_requests[-1].tasks
+    assert submissions is not None
+    deserialized = [DummyStorageEventTask._deserialize(raw) for raw in submissions.task_groups[0].inputs]
+    assert [
+        (task.label, task.trigger.storage_location_id, task.trigger.object_key, task.trigger.type)
+        for task in deserialized
+    ] == [
+        ("a", archive_id, "2026/a.tif", StorageEventType.CREATED),
+        ("b", archive_id, "2026/b.tif", StorageEventType.CREATED),
+        ("c", other_id, "2026/c.tif", StorageEventType.UNSPECIFIED),
+        ("d", direct_location.id, "2026/d.tif", StorageEventType.CREATED),
+    ]
+    # Caller's task remains untouched and unresolved.
+    with pytest.raises(ValueError, match="must be resolved before serialization"):
+        first._serialize()
+
+
+@pytest.mark.parametrize(
+    ("failure_kind", "expected_exc", "match"),
+    [
+        ("missing", NotFoundError, "Storage location not found"),
+        ("missing-id", ValueError, "has no valid ID"),
+        ("nil-id", ValueError, "has no valid ID"),
+        ("no-service", ValueError, "storage location service is required"),
+    ],
+)
+def test_submit_unresolved_storage_location_fails_without_submitting(
+    failure_kind: str, expected_exc: type[Exception], match: str
+) -> None:
+    mock_service = MockJobService()
+    storage_service: MagicMock | None
+    if failure_kind == "no-service":
+        storage_service = None
+    else:
+        storage_service = MagicMock(spec=StorageLocationServiceClientSync)
+        if failure_kind == "missing":
+            storage_service.get_storage_location.side_effect = NotFoundError("Storage location not found")
+        elif failure_kind == "missing-id":
+            storage_service.get_storage_location.return_value = StorageLocationMessage(slug="scene-archive")
+        else:
+            storage_service.get_storage_location.return_value = StorageLocationMessage(
+                id=ID(uuid=UUID(int=0).bytes), slug="scene-archive"
+            )
+
+    client = JobClient(
+        MagicMock(spec=JobServiceClientSync, wraps=mock_service),
+        MagicMock(),
+        NoopWorkflowTracer(),
+        storage_location_service=storage_service,
+    )
+    task = DummyStorageEventTask("a").once("scene-archive", "2026/a.tif")
+
+    with pytest.raises(expected_exc, match=match):
+        client.submit("must not submit", task)
+    assert not mock_service.jobs
+    assert not mock_service.submit_requests
+
+
+def test_submit_storage_event_task_custom_post_init_without_super() -> None:
+    class CustomPostInitStorageTask(StorageEventTask):
+        label: str
+
+        def __post_init__(self) -> None:
+            self.label = self.label.strip()
+
+        def execute(self, context: ExecutionContext) -> None:
+            _ = context
+
+    mock_service = MockJobService()
+    client = JobClient(MagicMock(spec=JobServiceClientSync, wraps=mock_service), MagicMock(), NoopWorkflowTracer())
+
+    with pytest.raises(ValueError, match="cannot be submitted without being triggered"):
+        client.submit("untriggered", CustomPostInitStorageTask("  a  "))
+    assert not mock_service.submit_requests
+
+
+def test_submit_storage_event_task_with_uuid_or_location_skips_lookup() -> None:
+    storage_service = MagicMock(spec=StorageLocationServiceClientSync)
+    mock_service = MockJobService()
+    client = JobClient(
+        MagicMock(spec=JobServiceClientSync, wraps=mock_service),
+        MagicMock(),
+        NoopWorkflowTracer(),
+        storage_location_service=storage_service,
+    )
+    location = StorageLocation(id=uuid4(), slug="scene-archive", name="Scene Archive", reference=None)
+    direct_id = uuid4()
+
+    client.submit(
+        "resolved triggers",
+        [
+            DummyStorageEventTask("loc").once(location, "a.tif"),
+            DummyStorageEventTask("uuid").once(direct_id, "b.tif"),
+        ],
+    )
+
+    storage_service.get_storage_location.assert_not_called()
+    submissions = mock_service.submit_requests[-1].tasks
+    assert submissions is not None
+    deserialized = [DummyStorageEventTask._deserialize(raw) for raw in submissions.task_groups[0].inputs]
+    assert [task.trigger.storage_location_id for task in deserialized] == [location.id, direct_id]
 
 
 @pytest.mark.parametrize(

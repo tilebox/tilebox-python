@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Literal, NotRequired, TypeAlias, TypedDict, cast
-from warnings import warn
 
 from shapely import Geometry, from_wkb, to_wkb
 
@@ -56,10 +55,7 @@ _coordinate_system_int_to_enum = {system.value: system for system in SpatialCoor
 
 class SpatialFilterDict(TypedDict):
     geometry: Geometry
-    # "contains" is deprecated and retained only for backwards compatibility.
-    mode: NotRequired[
-        SpatialFilterMode | Literal["intersects", "filter_contains_geometry", "geometry_contains_filter", "contains"]
-    ]
+    mode: NotRequired[SpatialFilterMode | Literal["intersects", "filter_contains_geometry", "geometry_contains_filter"]]
     coordinate_system: NotRequired[SpatialCoordinateSystem | Literal["cartesian", "spherical"]]
 
 
@@ -120,13 +116,6 @@ class SpatialFilter:
         if isinstance(spatial_filter_like, dict):
             mode = spatial_filter_like.get("mode", None)
             if isinstance(mode, str):
-                if mode.lower() == "contains":
-                    warn(
-                        'The spatial filter mode "contains" is deprecated. Use "filter_contains_geometry" instead.',
-                        DeprecationWarning,
-                        stacklevel=2,
-                    )
-                    mode = "filter_contains_geometry"
                 mode = _filter_modes_from_string.get(mode.lower())
             coordinate_system = spatial_filter_like.get("coordinate_system", None)
             if isinstance(coordinate_system, str):
