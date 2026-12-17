@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.71.0] - 2026-12-17
+
 ### Added
 
 - `tilebox-workflows`: `Runner.connect_to()` and `Client.runner()` now load cluster environment variables and secrets
@@ -822,7 +824,8 @@ the first client that does not cache data (since it's already on the local file 
 - Released under the [MIT](https://opensource.org/license/mit) license.
 - Released packages: `tilebox-datasets`, `tilebox-workflows`, `tilebox-storage`, `tilebox-grpc`
 
-[Unreleased]: https://github.com/tilebox/tilebox-python/compare/v0.70.0...HEAD
+[Unreleased]: https://github.com/tilebox/tilebox-python/compare/v0.71.0...HEAD
+[0.71.0]: https://github.com/tilebox/tilebox-python/compare/v0.70.0...v0.71.0
 [0.70.0]: https://github.com/tilebox/tilebox-python/compare/v0.69.0...v0.70.0
 [0.69.0]: https://github.com/tilebox/tilebox-python/compare/v0.68.0...v0.69.0
 [0.68.0]: https://github.com/tilebox/tilebox-python/compare/v0.67.0...v0.68.0
