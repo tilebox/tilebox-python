@@ -167,13 +167,13 @@ Configure the automation with a storage location slug and a glob pattern. The ta
 and the bucket-relative object key. To read the object in `execute()`:
 
 ```python
-content = context.storage.read_bytes(self.trigger.storage_location_id, self.trigger.object_key)
+content = context.storage[self.trigger.storage_location_id].read_bytes(self.trigger.object_key)
 ```
 
 In `async def execute`, use `context.aio.storage` and `context.aio.datasets` for async I/O:
 
 ```python
-content = await context.aio.storage.read_bytes(self.trigger.storage_location_id, self.trigger.object_key)
+content = await context.aio.storage[self.trigger.storage_location_id].read_bytes(self.trigger.object_key)
 ```
 
 `context.storage`, `context.datasets`, and `context.jobs` remain synchronous in every task.

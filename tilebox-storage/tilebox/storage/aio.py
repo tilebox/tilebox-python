@@ -28,6 +28,7 @@ __all__ = [
     "ASFStorageClient",
     "AssetAccessPolicy",
     "AssetClient",
+    "AsyncLocationStorage",
     "CachingStorageClient",
     "Client",
     "CopernicusStorageClient",
@@ -39,6 +40,8 @@ __all__ = [
     "UmbraStorageClient",
     "download_objects",
     "list_object_paths",
+    "parse_tbx_uri",
+    "tbx_uri",
 ]
 
 if TYPE_CHECKING:
@@ -49,8 +52,11 @@ if TYPE_CHECKING:
     from tilebox.storage.client import (
         AssetAccessPolicy,
         AssetClient,
+        AsyncLocationStorage,
         Client,
         ResolvedAsset,
+        parse_tbx_uri,
+        tbx_uri,
     )
     from tilebox.storage.data import StorageLocation
 
@@ -59,7 +65,15 @@ if TYPE_CHECKING:
 
 def __getattr__(name: str) -> Any:
     match name:
-        case "AssetAccessPolicy" | "AssetClient" | "Client" | "ResolvedAsset":
+        case (
+            "AssetAccessPolicy"
+            | "AssetClient"
+            | "AsyncLocationStorage"
+            | "Client"
+            | "ResolvedAsset"
+            | "parse_tbx_uri"
+            | "tbx_uri"
+        ):
             from tilebox.storage import client  # noqa: PLC0415
 
             value = getattr(client, name)

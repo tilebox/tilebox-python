@@ -2,17 +2,18 @@
 
 import asyncio
 import os
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from functools import partial
 from os import PathLike
-from pathlib import Path
-from typing import TYPE_CHECKING
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Protocol
 from uuid import UUID
 
 from protobuf.wkt.google.protobuf.empty_pb import Empty
 
 from _tilebox.client import AsyncConnection, Transport
-from _tilebox.uuid import must_uuid_to_uuid_message
+from _tilebox.uuid import must_uuid_to_uuid_message, uuid_message_to_uuid
 from tilebox.errors import AuthenticationError, NotFoundError
 from tilebox.query import Pagination
 from tilebox.storage.data import StorageLocation, StorageSubscriptionEvent
@@ -22,11 +23,18 @@ from tilebox.storage.objects import (
     ResolvedAsset,
     deprecate_asset_shortcut,
     download_store_object_async,
+    is_tbx_uri,
     iter_store_bytes_async,
-    object_path,
+    join_object_key,
+    join_prefix,
     open_store_geotiff,
+    parse_tbx_store_uri,
+    parse_tbx_uri,
     put_args,
     read_store_bytes_async,
+    resolve_scoped_tbx_uri,
+    tbx_uri,
+    validate_location_key,
     validate_slug,
 )
 from tilebox.storage.proto.workflows.v1 import storage_location_pb as pb
@@ -35,8 +43,11 @@ from tilebox.storage.proto.workflows.v1.storage_location_connect import StorageL
 __all__ = [
     "AssetAccessPolicy",
     "AssetClient",
+    "AsyncLocationStorage",
     "Client",
     "ResolvedAsset",
+    "parse_tbx_uri",
+    "tbx_uri",
 ]
 
 if TYPE_CHECKING:
@@ -175,6 +186,250 @@ class AssetClient(AssetResolver):
         return await open_store_geotiff(resolved.store, resolved.path, prefetch=prefetch, multiplier=multiplier)
 
 
+_MAX_PREFIXED_STORES = 32
+
+
+class _AsyncLocationBackend(Protocol):
+    async def _open_location_obstore(
+        self, location: str | UUID, *, write: bool | None = None, prefix: str = ""
+    ) -> "ObjectStore": ...
+
+    async def _open_read_obstore(self, location: str | UUID) -> "ObjectStore": ...
+
+    async def _slug_for(self, location: str | UUID) -> str: ...
+
+    def _cached_slug(self, location: UUID) -> str | None: ...
+
+
+class AsyncLocationStorage:
+    """Asynchronous handle scoped to a saved storage location and optional relative prefix.
+
+    Obtain instances via `client["location-slug"]`, `client[location_uuid]`, or `AsyncLocationStorage.dir()`.
+    Read/write methods accept clean relative POSIX object paths or `tbx://` URIs belonging to this
+    location and prefix; `upload()` and `write_bytes()` return the written object's canonical
+    `"tbx://<slug>/<path>"` URI.
+    """
+
+    def __init__(self, client: _AsyncLocationBackend, location: str | UUID, prefix: str = "") -> None:
+        self._client = client
+        self._location = validate_location_key(location)
+        self._prefix = prefix
+
+    async def _resolve_key(self, path: str | PurePosixPath) -> str:
+        if is_tbx_uri(path):
+            assert isinstance(path, str)
+            slug = await self._client._slug_for(self._location)  # noqa: SLF001
+            return resolve_scoped_tbx_uri(path, slug, self._prefix)
+        return join_object_key(self._prefix, path)
+
+    @property
+    def location(self) -> str | UUID:
+        """Storage location slug or UUID bound to this handle."""
+        return self._location
+
+    @property
+    def prefix(self) -> str:
+        """Relative POSIX directory prefix within the storage location, or `""` for the root."""
+        return self._prefix
+
+    def dir(self, path: str | PurePosixPath) -> "AsyncLocationStorage":
+        """Return a lazy view scoped to a nested relative subdirectory without network I/O.
+
+        Args:
+            path: Clean relative POSIX directory path.
+
+        Returns:
+            `AsyncLocationStorage` scoped to `<current_prefix>/<path>`.
+
+        Raises:
+            ValueError: If `path` is empty, absolute, contains `..`, or is a URI.
+        """
+        return AsyncLocationStorage(self._client, self._location, join_prefix(self._prefix, path))
+
+    def uri(self, path: str | PurePosixPath) -> str:
+        """Format a relative path (or matching `tbx://` URI) within this handle as a canonical `tbx://` URI.
+
+        Args:
+            path: Relative POSIX object path or a `tbx://` URI within this handle's location and prefix.
+
+        Returns:
+            Canonical percent-encoded `"tbx://<slug>/<key>"` URI string.
+
+        Raises:
+            ValueError: If this handle was indexed by an unresolved location UUID, or `path` is invalid.
+        """
+        if isinstance(self._location, str):
+            slug = self._location
+        else:
+            cached = self._client._cached_slug(self._location)  # noqa: SLF001
+            if cached is None:
+                raise ValueError(
+                    "Cannot format a tbx:// URI synchronously from an unresolved location UUID; "
+                    "index by slug or await client.location(uuid) first."
+                )
+            slug = cached
+        if is_tbx_uri(path):
+            assert isinstance(path, str)
+            key = resolve_scoped_tbx_uri(path, slug, self._prefix)
+        else:
+            key = join_object_key(self._prefix, path)
+        return tbx_uri(slug, key)
+
+    async def open_obstore(self, *, write: bool | None = None) -> "ObjectStore":
+        """Open a cached `obstore` `ObjectStore` for this location (scoped to `prefix` when set).
+
+        Args:
+            write: Access mode for delegated credentials. `None` (default) uses the location's
+                server-side default mode, `True` requires read-write access, and `False` requests
+                read-only access.
+
+        Returns:
+            Authenticated `obstore` `ObjectStore`.
+        """
+        return await self._client._open_location_obstore(self._location, write=write, prefix=self._prefix)  # noqa: SLF001
+
+    async def read_bytes(self, path: str | PurePosixPath, *, max_bytes: int | None = None) -> bytes:
+        """Read an object at `path` into memory.
+
+        Args:
+            path: Relative POSIX object key or matching `tbx://` URI within this location and prefix.
+            max_bytes: Maximum allowed byte count.
+
+        Returns:
+            Raw bytes of the object.
+        """
+        key = await self._resolve_key(path)
+        store = await self._client._open_read_obstore(self._location)  # noqa: SLF001
+        return await read_store_bytes_async(store, key, max_bytes=max_bytes)
+
+    def iter_bytes(self, path: str | PurePosixPath) -> AsyncIterator[bytes]:
+        """Stream an object's bytes in chunks from `path`.
+
+        Args:
+            path: Relative POSIX object key or matching `tbx://` URI within this location and prefix.
+
+        Yields:
+            Consecutive byte chunks from the object.
+        """
+        if is_tbx_uri(path):
+            assert isinstance(path, str)
+            if isinstance(self._location, str):
+                key = resolve_scoped_tbx_uri(path, self._location, self._prefix)
+                return self._chunks_key(key)
+            if (cached := self._client._cached_slug(self._location)) is not None:  # noqa: SLF001
+                key = resolve_scoped_tbx_uri(path, cached, self._prefix)
+                return self._chunks_key(key)
+            return self._chunks_uri(path)
+        key = join_object_key(self._prefix, path)
+        return self._chunks_key(key)
+
+    async def _chunks_uri(self, uri: str) -> AsyncIterator[bytes]:
+        key = await self._resolve_key(uri)
+        async for chunk in self._chunks_key(key):
+            yield chunk
+
+    async def _chunks_key(self, key: str) -> AsyncIterator[bytes]:
+        store = await self._client._open_read_obstore(self._location)  # noqa: SLF001
+        async for chunk in iter_store_bytes_async(store, key):
+            yield chunk
+
+    async def download(
+        self,
+        path: str | PurePosixPath,
+        destination: str | PathLike[str],
+        *,
+        overwrite: bool = True,
+    ) -> Path:
+        """Download an object at `path` atomically to a local file.
+
+        Args:
+            path: Relative POSIX object key or matching `tbx://` URI within this location and prefix.
+            destination: Local file path to write to.
+            overwrite: When `True`, replaces an existing file atomically.
+
+        Returns:
+            `Path` to the downloaded file.
+        """
+        key = await self._resolve_key(path)
+        store = await self._client._open_read_obstore(self._location)  # noqa: SLF001
+        return await download_store_object_async(store, key, destination, overwrite=overwrite)
+
+    async def open_geotiff(
+        self,
+        path: str | PurePosixPath,
+        *,
+        prefetch: int = 32768,
+        multiplier: float = 2.0,
+    ) -> "GeoTIFF":
+        """Open a GeoTIFF at `path` and read its TIFF metadata without fetching pixels.
+
+        Args:
+            path: Relative POSIX object key or matching `tbx://` URI within this location and prefix.
+            prefetch: Initial header bytes to fetch when parsing TIFF IFD metadata.
+            multiplier: Growth factor for follow-up metadata range requests when headers exceed `prefetch`.
+
+        Returns:
+            Open `async_geotiff.GeoTIFF` handle.
+        """
+        key = await self._resolve_key(path)
+        store = await self._client._open_read_obstore(self._location)  # noqa: SLF001
+        return await open_store_geotiff(store, key, prefetch=prefetch, multiplier=multiplier)
+
+    async def write_bytes(
+        self,
+        path: str | PurePosixPath,
+        data: bytes | bytearray | memoryview,
+        *,
+        content_type: str | None = None,
+        overwrite: bool = True,
+    ) -> str:
+        """Write an in-memory byte payload to `path` and return its canonical `tbx://` URI.
+
+        Args:
+            path: Relative POSIX object key or matching `tbx://` URI within this location and prefix.
+            data: Bytes-like payload to upload.
+            content_type: `Content-Type` metadata header for cloud object stores. Ignored on local stores.
+            overwrite: When `True`, overwrites an existing object.
+
+        Returns:
+            Canonical `"tbx://<slug>/<key>"` URI of the written object.
+        """
+        import obstore  # noqa: PLC0415
+
+        key = await self._resolve_key(path)
+        store = await self._client._open_location_obstore(self._location, write=True)  # noqa: SLF001
+        attributes, mode = put_args(store, content_type=content_type, overwrite=overwrite)
+        await obstore.put_async(store, key, data, attributes=attributes, mode=mode)
+        return tbx_uri(await self._client._slug_for(self._location), key)  # noqa: SLF001
+
+    async def upload(
+        self,
+        path: str | PurePosixPath,
+        source: str | PathLike[str],
+        *,
+        content_type: str | None = None,
+        overwrite: bool = True,
+    ) -> str:
+        """Upload a local file to `path` and return its canonical `tbx://` URI.
+
+        Args:
+            path: Relative POSIX object key or matching `tbx://` URI within this location and prefix.
+            source: Local file path to upload.
+            content_type: `Content-Type` metadata header for cloud object stores. Ignored on local stores.
+            overwrite: When `True`, overwrites an existing object.
+
+        Returns:
+            Canonical `"tbx://<slug>/<key>"` URI of the uploaded object.
+        """
+        import obstore  # noqa: PLC0415
+
+        key = await self._resolve_key(path)
+        store = await self._client._open_location_obstore(self._location, write=True)  # noqa: SLF001
+        attributes, mode = put_args(store, content_type=content_type, overwrite=overwrite)
+        await obstore.put_async(store, key, Path(source), attributes=attributes, mode=mode)
+        return tbx_uri(await self._client._slug_for(self._location), key)  # noqa: SLF001
+
+
 class Client:
     """Asynchronous client for saved Tilebox storage locations and dataset assets (`client.assets`).
 
@@ -202,12 +457,55 @@ class Client:
         self._connection = AsyncConnection(api_url, api_token, transport=transport, interceptors=interceptors)
         self._service = self._connection.client(StorageLocationServiceClient)
         self._location_stores: dict[tuple[str | UUID, bool | None], ObjectStore] = {}
+        self._prefixed_stores: OrderedDict[tuple[str | UUID, bool | None, str], ObjectStore] = OrderedDict()
         self._location_open_locks: dict[tuple[str | UUID, bool | None], asyncio.Lock] = {}
+        self._location_slugs: dict[UUID, str] = {}
+        self._location_ids: dict[str, UUID] = {}
         self._assets = AssetClient(
-            open_location=lambda slug: self.open_obstore(slug, write=False),
+            open_location=self._open_asset_location,
             policy=policy,
             s3_credentials=s3_credentials,
         )
+
+    def _record_location_identity(self, location_id: UUID, slug: str) -> None:
+        self._location_slugs[location_id] = slug
+        self._location_ids[slug] = location_id
+
+    def _alias_keys(self, location: str | UUID) -> tuple[str | UUID, ...]:
+        if isinstance(location, UUID):
+            slug = self._location_slugs.get(location)
+            return (location, slug) if slug is not None else (location,)
+        loc_id = self._location_ids.get(location)
+        return (location, loc_id) if loc_id is not None else (location,)
+
+    def _find_cached_store(self, location: str | UUID, write: bool | None) -> "ObjectStore | None":
+        for loc in self._alias_keys(location):
+            if (cached := self._location_stores.get((loc, write))) is not None:
+                return cached
+        return None
+
+    def _find_cached_read_store(self, location: str | UUID) -> "ObjectStore | None":
+        for loc in self._alias_keys(location):
+            for mode in (False, True, None):
+                if (cached := self._location_stores.get((loc, mode))) is not None:
+                    return cached
+        return None
+
+    async def _open_asset_location(self, slug: str) -> "ObjectStore":
+        if (cached := self._find_cached_read_store(slug)) is not None:
+            return cached
+        return await self.open_obstore(f"tbx://{slug}", write=False)
+
+    def __getitem__(self, location: str | UUID) -> AsyncLocationStorage:
+        """Return a lazy `AsyncLocationStorage` handle scoped to a saved storage location.
+
+        Args:
+            location: Saved storage location slug or UUID.
+
+        Returns:
+            `AsyncLocationStorage` bound to `location` at its bucket root.
+        """
+        return AsyncLocationStorage(self, location)
 
     @property
     def assets(self) -> AssetClient:
@@ -221,7 +519,10 @@ class Client:
             Configured `StorageLocation` entries without stored credentials.
         """
         result = await self._service.list_storage_locations(Empty())
-        return [StorageLocation.from_message(item) for item in result.locations]
+        items = [StorageLocation.from_message(item) for item in result.locations]
+        for item in items:
+            self._record_location_identity(item.id, item.slug)
+        return items
 
     async def location(self, slug: str | UUID) -> StorageLocation:
         """Fetch metadata for a single saved storage location.
@@ -241,7 +542,19 @@ class Client:
             if isinstance(slug, UUID)
             else pb.GetStorageLocationRequest(slug=validate_slug(slug))
         )
-        return StorageLocation.from_message(await self._service.get_storage_location(request))
+        loc = StorageLocation.from_message(await self._service.get_storage_location(request))
+        self._record_location_identity(loc.id, loc.slug)
+        return loc
+
+    def _cached_slug(self, location: UUID) -> str | None:
+        return self._location_slugs.get(location)
+
+    async def _slug_for(self, location: str | UUID) -> str:
+        if isinstance(location, str):
+            return validate_slug(location)
+        if (cached := self._location_slugs.get(location)) is not None:
+            return cached
+        return (await self.location(location)).slug
 
     async def list_events(
         self, slug: str, *, limit: int = 100, starting_after: StorageSubscriptionEvent | UUID | None = None
@@ -269,47 +582,76 @@ class Client:
         response = await self._service.list_storage_subscription_events(request)
         return [StorageSubscriptionEvent.from_message(event) for event in response.events]
 
-    async def open_obstore(self, slug: str | UUID, *, write: bool | None = None) -> "ObjectStore":
-        """Open a saved storage location as a cached `obstore` `ObjectStore`.
+    async def _open_location_obstore(
+        self, location: str | UUID, *, write: bool | None = None, prefix: str = ""
+    ) -> "ObjectStore":
+        # Imported inline so constructing Client does not eagerly import obstore.
+        from tilebox.storage.location_stores import (  # noqa: PLC0415
+            clone_store_with_prefix,
+            renewal_request,
+            session_request,
+            session_store,
+        )
 
-        Caches one store per `(slug, write)` pair on this client and automatically renews
-        delegated credentials before expiry.
+        request = session_request(location, write)
+        store = self._find_cached_store(location, write)
+        if store is None:
+            key = (location, write)
+            key_lock = self._location_open_locks.setdefault(key, asyncio.Lock())
+            async with key_lock:
+                store = self._find_cached_store(location, write)
+                if store is None:
+                    create_session = self._service.create_storage_access_session
+                    session = await create_session(request)
+                    store = session_store(session, partial(create_session, renewal_request(session, request)))
+                    session_id = uuid_message_to_uuid(session.storage_location_id)
+                    self._location_stores[key] = store
+                    self._location_stores.setdefault((session_id, write), store)
+                    if isinstance(location, str):
+                        self._location_slugs[session_id] = location
+                        self._location_ids[location] = session_id
+                    elif (slug := self._location_slugs.get(session_id)) is not None:
+                        self._location_stores.setdefault((slug, write), store)
+        if not prefix:
+            return store
+        canonical_loc = self._location_ids.get(location, location) if isinstance(location, str) else location
+        prefixed_key = (canonical_loc, write, prefix)
+        if (cached_prefixed := self._prefixed_stores.get(prefixed_key)) is not None:
+            self._prefixed_stores.move_to_end(prefixed_key)
+            return cached_prefixed
+        cloned = clone_store_with_prefix(store, prefix)
+        self._prefixed_stores[prefixed_key] = cloned
+        if len(self._prefixed_stores) > _MAX_PREFIXED_STORES:
+            self._prefixed_stores.popitem(last=False)
+        return cloned
+
+    async def _open_read_obstore(self, location: str | UUID) -> "ObjectStore":
+        if (cached := self._find_cached_read_store(location)) is not None:
+            return cached
+        return await self._open_location_obstore(location, write=False)
+
+    async def open_obstore(self, uri: str, *, write: bool | None = None) -> "ObjectStore":
+        """Open a saved storage location or prefix from a `tbx://` URI as an `obstore` `ObjectStore`.
 
         Args:
-            slug: Saved storage location slug or UUID.
+            uri: `tbx://<slug>` or `tbx://<slug>/<prefix>` URI.
             write: Access mode for delegated credentials. `None` (default) uses the location's
                 server-side default mode, `True` requires read-write access, and `False` requests
                 read-only access.
 
         Returns:
-            Authenticated `obstore` `ObjectStore` rooted at the storage location's bucket.
+            Authenticated `obstore` `ObjectStore`, scoped to `<prefix>` when included in `uri`.
         """
-        # Imported inline so constructing Client does not eagerly import obstore.
-        from tilebox.storage.location_stores import renewal_request, session_request, session_store  # noqa: PLC0415
-
-        request = session_request(slug, write)
-        key = (slug, write)
-        if (cached := self._location_stores.get(key)) is not None:
-            return cached
-        key_lock = self._location_open_locks.setdefault(key, asyncio.Lock())
-        async with key_lock:
-            if (cached := self._location_stores.get(key)) is not None:
-                return cached
-            create_session = self._service.create_storage_access_session
-            session = await create_session(request)
-            store = session_store(session, partial(create_session, renewal_request(session, request)))
-            self._location_stores[key] = store
-            return store
+        slug, prefix = parse_tbx_store_uri(uri)
+        loc = self[slug].dir(prefix) if prefix else self[slug]
+        return await loc.open_obstore(write=write)
 
     @deprecate_asset_shortcut
-    async def read_bytes(self, location: str | UUID, path: str, *, max_bytes: int | None = None) -> bytes:
-        """Read an object from a saved storage location into memory.
-
-        Opens a cached read-only store via `open_obstore(location, write=False)` and reads `path`.
+    async def read_bytes(self, uri: str, *, max_bytes: int | None = None) -> bytes:
+        """Read an object addressed by a `tbx://<slug>/<path>` URI into memory.
 
         Args:
-            location: Saved storage location slug or UUID.
-            path: Bucket-relative object key without a leading slash or `..` segments.
+            uri: Tilebox storage URI (`"tbx://<slug>/<path>"`).
             max_bytes: Maximum allowed byte count. Checked against object metadata when available
                 and enforced while streaming chunks.
 
@@ -317,53 +659,39 @@ class Client:
             Raw bytes of the object.
 
         Raises:
-            ValueError: If `path` is not a valid bucket-relative key or the object exceeds `max_bytes`.
+            ValueError: If `uri` is not a valid `tbx://` URI or the object exceeds `max_bytes`.
         """
-        key = object_path(path)
-        store = await self.open_obstore(location, write=False)
-        return await read_store_bytes_async(store, key, max_bytes=max_bytes)
+        slug, path = parse_tbx_uri(uri)
+        return await self[slug].read_bytes(path, max_bytes=max_bytes)
 
     @deprecate_asset_shortcut
-    def iter_bytes(self, location: str | UUID, path: str) -> AsyncIterator[bytes]:
-        """Stream an object's bytes in chunks from a saved storage location.
-
-        Opens a cached read-only store via `open_obstore(location, write=False)` and streams `path`.
+    def iter_bytes(self, uri: str) -> AsyncIterator[bytes]:
+        """Stream an object's bytes in chunks from a `tbx://<slug>/<path>` URI.
 
         Args:
-            location: Saved storage location slug or UUID.
-            path: Bucket-relative object key without a leading slash or `..` segments.
+            uri: Tilebox storage URI (`"tbx://<slug>/<path>"`).
 
         Yields:
             Consecutive byte chunks from the object.
 
         Raises:
-            ValueError: If `path` is not a valid bucket-relative key.
+            ValueError: If `uri` is not a valid `tbx://` URI.
         """
-        key = object_path(path)
-        return self._chunks(location, key)
-
-    async def _chunks(self, location: str | UUID, key: str) -> AsyncIterator[bytes]:
-        store = await self.open_obstore(location, write=False)
-        async for chunk in iter_store_bytes_async(store, key):
-            yield chunk
+        slug, path = parse_tbx_uri(uri)
+        return self[slug].iter_bytes(path)
 
     @deprecate_asset_shortcut
     async def download(
         self,
-        location: str | UUID,
-        path: str,
+        uri: str,
         destination: str | PathLike[str],
         *,
         overwrite: bool = True,
     ) -> Path:
-        """Download an object from a saved storage location atomically to a local file.
-
-        Opens a cached read-only store via `open_obstore(location, write=False)`, writes to a
-        temporary sibling file, and moves it into place on completion, creating missing parent directories.
+        """Download an object from a `tbx://<slug>/<path>` URI atomically to a local file.
 
         Args:
-            location: Saved storage location slug or UUID.
-            path: Bucket-relative object key without a leading slash or `..` segments.
+            uri: Tilebox storage URI (`"tbx://<slug>/<path>"`).
             destination: Local file path to write to.
             overwrite: When `True`, replaces an existing file atomically. When `False`, fails if
                 `destination` already exists.
@@ -373,29 +701,23 @@ class Client:
 
         Raises:
             FileExistsError: If `overwrite` is `False` and `destination` already exists.
-            ValueError: If `path` is not a valid bucket-relative key.
+            ValueError: If `uri` is not a valid `tbx://` URI.
         """
-        key = object_path(path)
-        store = await self.open_obstore(location, write=False)
-        return await download_store_object_async(store, key, destination, overwrite=overwrite)
+        slug, path = parse_tbx_uri(uri)
+        return await self[slug].download(path, destination, overwrite=overwrite)
 
     @deprecate_asset_shortcut
     async def open_geotiff(
         self,
-        location: str | UUID,
-        path: str,
+        uri: str,
         *,
         prefetch: int = 32768,
         multiplier: float = 2.0,
     ) -> "GeoTIFF":
-        """Open a GeoTIFF from a saved storage location and read its TIFF metadata without fetching pixels.
-
-        Opens a cached read-only store via `open_obstore(location, write=False)` and passes it to
-        `async_geotiff.GeoTIFF.open`.
+        """Open a GeoTIFF from a `tbx://<slug>/<path>` URI and read its TIFF metadata without fetching pixels.
 
         Args:
-            location: Saved storage location slug or UUID.
-            path: Bucket-relative object key without a leading slash or `..` segments.
+            uri: Tilebox storage URI (`"tbx://<slug>/<path>"`).
             prefetch: Initial header bytes to fetch when parsing TIFF IFD metadata.
             multiplier: Growth factor for follow-up metadata range requests when headers exceed `prefetch`.
 
@@ -403,70 +725,59 @@ class Client:
             Open `async_geotiff.GeoTIFF` handle backed by the storage location's `ObjectStore`.
 
         Raises:
-            ValueError: If `path` is not a valid bucket-relative key.
+            ValueError: If `uri` is not a valid `tbx://` URI.
         """
-        key = object_path(path)
-        store = await self.open_obstore(location, write=False)
-        return await open_store_geotiff(store, key, prefetch=prefetch, multiplier=multiplier)
+        slug, path = parse_tbx_uri(uri)
+        return await self[slug].open_geotiff(path, prefetch=prefetch, multiplier=multiplier)
 
     async def write_bytes(
         self,
-        location: str | UUID,
-        path: str,
+        uri: str,
         data: bytes | bytearray | memoryview,
         *,
         content_type: str | None = None,
         overwrite: bool = True,
-    ) -> None:
-        """Write an in-memory byte payload to a saved storage location.
-
-        Opens a cached writable store via `open_obstore(location, write=True)` and calls `obstore.put_async`.
+    ) -> str:
+        """Write an in-memory byte payload to a `tbx://<slug>/<path>` URI.
 
         Args:
-            location: Saved storage location slug or UUID.
-            path: Bucket-relative object key without a leading slash or `..` segments.
+            uri: Tilebox storage URI (`"tbx://<slug>/<path>"`).
             data: Bytes-like payload to upload.
             content_type: `Content-Type` metadata header for cloud object stores. Ignored on local stores.
             overwrite: When `True`, overwrites an existing object. When `False`, fails with
-                `AlreadyExistsError` if `path` already exists.
+                `AlreadyExistsError` if the object already exists.
+
+        Returns:
+            Canonical `"tbx://<slug>/<path>"` URI of the written object.
 
         Raises:
-            ValueError: If `path` is not a valid bucket-relative key.
+            ValueError: If `uri` is not a valid `tbx://` URI.
         """
-        import obstore  # noqa: PLC0415
-
-        key = object_path(path)
-        store = await self.open_obstore(location, write=True)
-        attributes, mode = put_args(store, content_type=content_type, overwrite=overwrite)
-        await obstore.put_async(store, key, data, attributes=attributes, mode=mode)
+        slug, path = parse_tbx_uri(uri)
+        return await self[slug].write_bytes(path, data, content_type=content_type, overwrite=overwrite)
 
     async def upload(
         self,
-        location: str | UUID,
-        path: str,
+        uri: str,
         source: str | PathLike[str],
         *,
         content_type: str | None = None,
         overwrite: bool = True,
-    ) -> None:
-        """Upload a local file to a saved storage location.
-
-        Opens a cached writable store via `open_obstore(location, write=True)` and calls `obstore.put_async`.
+    ) -> str:
+        """Upload a local file to a `tbx://<slug>/<path>` URI.
 
         Args:
-            location: Saved storage location slug or UUID.
-            path: Bucket-relative object key without a leading slash or `..` segments.
+            uri: Tilebox storage URI (`"tbx://<slug>/<path>"`).
             source: Local file path to upload.
             content_type: `Content-Type` metadata header for cloud object stores. Ignored on local stores.
             overwrite: When `True`, overwrites an existing object. When `False`, fails with
-                `AlreadyExistsError` if `path` already exists.
+                `AlreadyExistsError` if the object already exists.
+
+        Returns:
+            Canonical `"tbx://<slug>/<path>"` URI of the uploaded object.
 
         Raises:
-            ValueError: If `path` is not a valid bucket-relative key.
+            ValueError: If `uri` is not a valid `tbx://` URI.
         """
-        import obstore  # noqa: PLC0415
-
-        key = object_path(path)
-        store = await self.open_obstore(location, write=True)
-        attributes, mode = put_args(store, content_type=content_type, overwrite=overwrite)
-        await obstore.put_async(store, key, Path(source), attributes=attributes, mode=mode)
+        slug, path = parse_tbx_uri(uri)
+        return await self[slug].upload(path, source, content_type=content_type, overwrite=overwrite)

@@ -94,7 +94,7 @@ def location_service(  # noqa: C901 -- test RPC handlers
                     else access.StorageCredentialMode.ANONYMOUS
                 )
                 return access.StorageAccessSession(
-                    storage_location_id=must_uuid_to_uuid_message(_ID),
+                    storage_location_id=must_uuid_to_uuid_message(UUID(int=99)),
                     s3=access.StorageS3Connection(
                         credential_mode=mode,
                         endpoint="https://storage.example.test",
@@ -120,16 +120,25 @@ def location_service(  # noqa: C901 -- test RPC handlers
                     ),
                 )
             if request.slug == "trigger-bucket" and request.id is None:
-                assert request.access == access.StorageAccessPermission.READ
+                assert request.access in {
+                    access.StorageAccessPermission.READ,
+                    access.StorageAccessPermission.READ_WRITE,
+                }
                 name = "trigger"
             elif request.slug == str(_ID) and request.id is None:
-                assert request.access == access.StorageAccessPermission.READ_WRITE
+                assert request.access in {
+                    access.StorageAccessPermission.READ,
+                    access.StorageAccessPermission.READ_WRITE,
+                }
                 name = "slug"
             else:
                 assert not request.has_field("slug")
                 assert request.id is not None
                 assert request.id.uuid == _ID.bytes
-                assert request.access == access.StorageAccessPermission.READ
+                assert request.access in {
+                    access.StorageAccessPermission.READ,
+                    access.StorageAccessPermission.READ_WRITE,
+                }
                 name = "trigger"
             return access.StorageAccessSession(
                 storage_location_id=must_uuid_to_uuid_message(_ID if name == "trigger" else UUID(int=17)),
@@ -177,15 +186,16 @@ def test_sync_location_session(tmp_path: Path) -> None:
     ]
     assert client.location(str(_ID)).slug == str(_ID)
     assert client.location(str(_ID)).id == UUID(int=17)
-    bucket = client.open_obstore("ambient")
+    bucket = client.open_obstore("tbx://ambient")
     assert isinstance(bucket, S3Store)
     assert bucket.config["request_payer"] == "true"
     with pytest.raises(ValueError, match="anonymous"):
-        client.open_obstore("anonymous")
+        client["anonymous"].open_obstore()
     trigger = client.location(_ID)
     assert (trigger.slug, trigger.default_prefix) == ("trigger-bucket", "scenes/raw/")
-    store = client.open_obstore(str(_ID), write=True)
-    assert client.read_bytes(_ID, "test.txt") == b"trigger"
+    store = client[str(_ID)].open_obstore(write=True)
+    assert client[_ID].read_bytes("test.txt") == b"trigger"
+    assert client.read_bytes("tbx://trigger-bucket/test.txt") == b"trigger"
     obstore.put(store, "written.txt", b"result")
     assert (tmp_path / "slug" / "written.txt").read_bytes() == b"result"
 
@@ -201,8 +211,9 @@ async def test_async_location_session(tmp_path: Path) -> None:
     trigger = await client.location(_ID)
     assert (trigger.slug, trigger.default_prefix) == ("trigger-bucket", "scenes/raw/")
     assert (await client.location(_ID)).id == _ID
-    store = await client.open_obstore(str(_ID), write=True)
-    assert await client.download(_ID, "test.txt", tmp_path / "download") == tmp_path / "download"
+    store = await client[str(_ID)].open_obstore(write=True)
+    assert await client[_ID].download("test.txt", tmp_path / "download") == tmp_path / "download"
+    assert await client.read_bytes("tbx://trigger-bucket/test.txt") == b"trigger"
     await obstore.put_async(store, "written.txt", b"result")
     assert (tmp_path / "slug" / "written.txt").read_bytes() == b"result"
     assert (tmp_path / "download").read_bytes() == b"trigger"
@@ -230,7 +241,7 @@ async def test_open_by_slug_renews_by_id_and_caches_credentials(
     lifetime = timedelta(seconds=1)
     if asynchronous:
         aio = AsyncClient(transport="http1")
-        store = await aio.open_obstore("managed", write=write)
+        store = await aio["managed"].open_obstore(write=write)
         assert isinstance(store, S3Store)
         assert "X-Amz-Credential=seed%2F" in await obstore.sign_async(store, "GET", "key", lifetime)
         assert location_service == [initial]
@@ -238,7 +249,7 @@ async def test_open_by_slug_renews_by_id_and_caches_credentials(
             assert "X-Amz-Credential=renewed%2F" in await obstore.sign_async(store, "GET", "key", lifetime)
     else:
         client = Client(transport="http1")
-        store = client.open_obstore("managed", write=write)
+        store = client["managed"].open_obstore(write=write)
         assert isinstance(store, S3Store)
         assert "X-Amz-Credential=seed%2F" in obstore.sign(store, "GET", "key", lifetime)
         assert location_service == [initial]
@@ -256,48 +267,72 @@ def test_sync_write_bytes_and_upload(
     source_file = tmp_path / "source.webp"
     source_file.write_bytes(b"webp-payload")
     client = Client(transport="http1")
+    loc = client[str(_ID)]
 
     # LocalStore ignores Content-Type instead of raising NotImplementedError.
-    client.write_bytes(str(_ID), "out/frame.webp", memoryview(b"v1"), content_type="image/webp")
+    uri = loc.write_bytes("out/frame.webp", memoryview(b"v1"), content_type="image/webp")
+    assert uri == f"tbx://{_ID}/out/frame.webp"
     assert (tmp_path / "slug" / "out" / "frame.webp").read_bytes() == b"v1"
 
-    client.write_bytes(str(_ID), "out/frame.webp", bytearray(b"v2"))
+    uri2 = client.write_bytes(f"tbx://{_ID}/out/frame.webp", bytearray(b"v2"))
+    assert uri2 == f"tbx://{_ID}/out/frame.webp"
     assert (tmp_path / "slug" / "out" / "frame.webp").read_bytes() == b"v2"
 
     with pytest.raises(AlreadyExistsError):
-        client.write_bytes(str(_ID), "out/frame.webp", b"v3", overwrite=False)
+        loc.write_bytes("out/frame.webp", b"v3", overwrite=False)
 
-    client.upload(str(_ID), "out/uploaded.webp", source_file, content_type="image/webp")
+    upload_uri = loc.upload("out/uploaded.webp", source_file, content_type="image/webp")
+    assert upload_uri == f"tbx://{_ID}/out/uploaded.webp"
     assert (tmp_path / "slug" / "out" / "uploaded.webp").read_bytes() == b"webp-payload"
 
     with pytest.raises(AlreadyExistsError):
-        client.upload(str(_ID), "out/uploaded.webp", str(source_file), overwrite=False)
+        client.upload(f"tbx://{_ID}/out/uploaded.webp", str(source_file), overwrite=False)
+
+    # Writing through a UUID handle resolves and caches its slug to build the returned tbx:// URI,
+    # and reading back by that URI works on the same handle without extra session RPCs.
+    uuid_uri = client[_ID].write_bytes("uuid-out.txt", b"by-uuid")
+    assert uuid_uri == "tbx://trigger-bucket/uuid-out.txt"
+    assert (tmp_path / "trigger" / "uuid-out.txt").read_bytes() == b"by-uuid"
+    calls_before_read = len(location_service)
+    assert client[_ID].read_bytes(uuid_uri) == b"by-uuid"
+    assert len(location_service) == calls_before_read
+
+    # Matching tbx:// URI works on write_bytes/read_bytes; mismatched location or non-tbx URI fails.
+    assert loc.read_bytes(uri) == b"v2"
+    assert loc.write_bytes(uri, b"v2b") == uri
+    assert loc.read_bytes("out/frame.webp") == b"v2b"
 
     with pytest.raises(ValueError, match="bucket-relative"):
-        client.write_bytes(str(_ID), "/abs/key", b"x")
+        loc.write_bytes("/abs/key", b"x")
     with pytest.raises(ValueError, match="bucket-relative"):
-        client.upload(str(_ID), "../escape", source_file)
+        loc.upload("../escape", source_file)
+    with pytest.raises(ValueError, match="does not match"):
+        loc.write_bytes("tbx://other-location/out/frame.webp", b"x")
+    with pytest.raises(ValueError, match="not a URI"):
+        loc.write_bytes("s3://bucket/out/frame.webp", b"x")
 
-    assert any(
-        isinstance(req, access.CreateStorageAccessSessionRequest)
-        and req.access == access.StorageAccessPermission.READ_WRITE
+    assert all(
+        not (
+            isinstance(req, access.CreateStorageAccessSessionRequest)
+            and req.access == access.StorageAccessPermission.READ
+        )
         for req in location_service
     )
 
     memory = MemoryStore()
 
-    def fake_open_sync(slug: str | UUID, *, write: bool | None = None) -> MemoryStore:
-        assert slug == "results"
+    def fake_open_sync(location: str | UUID, *, write: bool | None = None) -> MemoryStore:
+        assert location == "results"
         assert write is True
         return memory
 
-    monkeypatch.setattr(client, "open_obstore", fake_open_sync)
-    client.write_bytes("results", "a/b.png", b"png", content_type="image/png")
+    monkeypatch.setattr(client, "_open_location_obstore", fake_open_sync)
+    assert client["results"].write_bytes("a/b.png", b"png", content_type="image/png") == "tbx://results/a/b.png"
     result = obstore.get(memory, "a/b.png")
     assert bytes(result.bytes()) == b"png"
     assert result.attributes["Content-Type"] == "image/png"
 
-    client.upload("results", "a/c.webp", source_file, content_type="image/webp")
+    assert client.upload("tbx://results/a/c.webp", source_file, content_type="image/webp") == "tbx://results/a/c.webp"
     uploaded = obstore.get(memory, "a/c.webp")
     assert bytes(uploaded.bytes()) == b"webp-payload"
     assert uploaded.attributes["Content-Type"] == "image/webp"
@@ -313,47 +348,72 @@ async def test_async_write_bytes_and_upload(
     source_file = tmp_path / "source.webp"
     source_file.write_bytes(b"webp-payload")
     client = AsyncClient(transport="http1")
+    loc = client[str(_ID)]
 
-    await client.write_bytes(str(_ID), "out/frame.webp", memoryview(b"v1"), content_type="image/webp")
+    uri = await loc.write_bytes("out/frame.webp", memoryview(b"v1"), content_type="image/webp")
+    assert uri == f"tbx://{_ID}/out/frame.webp"
     assert (tmp_path / "slug" / "out" / "frame.webp").read_bytes() == b"v1"
 
-    await client.write_bytes(str(_ID), "out/frame.webp", bytearray(b"v2"))
+    uri2 = await client.write_bytes(f"tbx://{_ID}/out/frame.webp", bytearray(b"v2"))
+    assert uri2 == f"tbx://{_ID}/out/frame.webp"
     assert (tmp_path / "slug" / "out" / "frame.webp").read_bytes() == b"v2"
 
     with pytest.raises(AlreadyExistsError):
-        await client.write_bytes(str(_ID), "out/frame.webp", b"v3", overwrite=False)
+        await loc.write_bytes("out/frame.webp", b"v3", overwrite=False)
 
-    await client.upload(str(_ID), "out/uploaded.webp", source_file, content_type="image/webp")
+    upload_uri = await loc.upload("out/uploaded.webp", source_file, content_type="image/webp")
+    assert upload_uri == f"tbx://{_ID}/out/uploaded.webp"
     assert (tmp_path / "slug" / "out" / "uploaded.webp").read_bytes() == b"webp-payload"
 
     with pytest.raises(AlreadyExistsError):
-        await client.upload(str(_ID), "out/uploaded.webp", str(source_file), overwrite=False)
+        await client.upload(f"tbx://{_ID}/out/uploaded.webp", str(source_file), overwrite=False)
+
+    # AsyncLocationStorage.uri() rejects unresolved UUIDs until the slug has been fetched.
+    with pytest.raises(ValueError, match="unresolved location UUID"):
+        client[_ID].uri("uuid-out.txt")
+    uuid_uri = await client[_ID].write_bytes("uuid-out.txt", b"by-uuid")
+    assert uuid_uri == "tbx://trigger-bucket/uuid-out.txt"
+    assert client[_ID].uri("uuid-out.txt") == "tbx://trigger-bucket/uuid-out.txt"
+    assert await client[_ID].read_bytes(uuid_uri) == b"by-uuid"
+
+    assert await loc.read_bytes(uri) == b"v2"
+    assert await loc.write_bytes(uri, b"v2b") == uri
+    assert await loc.read_bytes("out/frame.webp") == b"v2b"
 
     with pytest.raises(ValueError, match="bucket-relative"):
-        await client.write_bytes(str(_ID), "/abs/key", b"x")
+        await loc.write_bytes("/abs/key", b"x")
     with pytest.raises(ValueError, match="bucket-relative"):
-        await client.upload(str(_ID), "../escape", source_file)
+        await loc.upload("../escape", source_file)
+    with pytest.raises(ValueError, match="does not match"):
+        await loc.write_bytes("tbx://other-location/out/frame.webp", b"x")
+    with pytest.raises(ValueError, match="not a URI"):
+        await loc.write_bytes("s3://bucket/out/frame.webp", b"x")
 
-    assert any(
-        isinstance(req, access.CreateStorageAccessSessionRequest)
-        and req.access == access.StorageAccessPermission.READ_WRITE
+    assert all(
+        not (
+            isinstance(req, access.CreateStorageAccessSessionRequest)
+            and req.access == access.StorageAccessPermission.READ
+        )
         for req in location_service
     )
 
     memory = MemoryStore()
 
-    async def fake_open(slug: str | UUID, *, write: bool | None = None) -> MemoryStore:
-        assert slug == "results"
+    async def fake_open(location: str | UUID, *, write: bool | None = None) -> MemoryStore:
+        assert location == "results"
         assert write is True
         return memory
 
-    monkeypatch.setattr(client, "open_obstore", fake_open)
-    await client.write_bytes("results", "a/b.png", b"png", content_type="image/png")
+    monkeypatch.setattr(client, "_open_location_obstore", fake_open)
+    assert await client["results"].write_bytes("a/b.png", b"png", content_type="image/png") == "tbx://results/a/b.png"
     result = await obstore.get_async(memory, "a/b.png")
     assert bytes(await result.bytes_async()) == b"png"
     assert result.attributes["Content-Type"] == "image/png"
 
-    await client.upload("results", "a/c.webp", source_file, content_type="image/webp")
+    assert (
+        await client.upload("tbx://results/a/c.webp", source_file, content_type="image/webp")
+        == "tbx://results/a/c.webp"
+    )
     uploaded = await obstore.get_async(memory, "a/c.webp")
     assert bytes(await uploaded.bytes_async()) == b"webp-payload"
     assert uploaded.attributes["Content-Type"] == "image/webp"
@@ -372,31 +432,31 @@ async def test_open_obstore_caches_by_location_and_write(
     if asynchronous:
         client = AsyncClient(transport="http1")
         s1, s2 = await asyncio.gather(
-            client.open_obstore("managed", write=True),
-            client.open_obstore("managed", write=True),
+            client["managed"].open_obstore(write=True),
+            client.open_obstore("tbx://managed", write=True),
         )
         assert s1 is s2
         assert len(location_service) == 1
 
         # Different write permissions and UUID-vs-slug keys stay separate.
-        read_only = await client.open_obstore("managed", write=False)
-        by_uuid = await client.open_obstore(_ID, write=False)
-        by_slug = await client.open_obstore(str(_ID), write=True)
+        read_only = await client["managed"].open_obstore(write=False)
+        by_uuid = await client[_ID].open_obstore(write=False)
+        by_slug = await client[str(_ID)].open_obstore(write=True)
         assert read_only is not s1
         assert by_uuid is not by_slug
         assert len(location_service) == 4
     else:
         client = Client(transport="http1")
         with ThreadPoolExecutor(max_workers=2) as pool:
-            f1 = pool.submit(client.open_obstore, "managed", write=True)
-            f2 = pool.submit(client.open_obstore, "managed", write=True)
+            f1 = pool.submit(client["managed"].open_obstore, write=True)
+            f2 = pool.submit(client.open_obstore, "tbx://managed", write=True)
             s1, s2 = f1.result(), f2.result()
         assert s1 is s2
         assert len(location_service) == 1
 
-        read_only = client.open_obstore("managed", write=False)
-        by_uuid = client.open_obstore(_ID, write=False)
-        by_slug = client.open_obstore(str(_ID), write=True)
+        read_only = client["managed"].open_obstore(write=False)
+        by_uuid = client[_ID].open_obstore(write=False)
+        by_slug = client[str(_ID)].open_obstore(write=True)
         assert read_only is not s1
         assert by_uuid is not by_slug
         assert len(location_service) == 4
@@ -418,13 +478,15 @@ async def test_tbx_asset_shares_session_cache_with_open_obstore(
     if asynchronous:
         client = AsyncClient(transport="http1")
         resolved = await client.assets.resolve(asset)
-        assert resolved.store is await client.open_obstore("trigger-bucket", write=False)
+        assert resolved.store is await client["trigger-bucket"].open_obstore(write=False)
+        assert resolved.store is await client.open_obstore("tbx://trigger-bucket", write=False)
         assert await client.assets.read_bytes(asset) == b"trigger"
         assert await client.assets.download(asset, download_dst) == download_dst
     else:
         client = Client(transport="http1")
         resolved = client.assets.resolve(asset)
-        assert resolved.store is client.open_obstore("trigger-bucket", write=False)
+        assert resolved.store is client["trigger-bucket"].open_obstore(write=False)
+        assert resolved.store is client.open_obstore("tbx://trigger-bucket", write=False)
         assert client.assets.read_bytes(asset) == b"trigger"
         assert client.assets.download(asset, download_dst) == download_dst
 
@@ -432,6 +494,229 @@ async def test_tbx_asset_shares_session_cache_with_open_obstore(
     assert location_service == [
         access.CreateStorageAccessSessionRequest(slug="trigger-bucket", access=access.StorageAccessPermission.READ)
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("location_service")
+async def test_dir_prefix_scoping_and_prefixed_open_obstore(tmp_path: Path) -> None:
+    from obstore.store import LocalStore, MemoryStore  # noqa: PLC0415
+
+    sync_client = Client(transport="http1")
+    job_dir = sync_client[str(_ID)].dir("jobs/20261218").dir("abc123")
+    assert job_dir.location == str(_ID)
+    assert job_dir.prefix == "jobs/20261218/abc123"
+    assert job_dir.uri("ndvi.tif") == f"tbx://{_ID}/jobs/20261218/abc123/ndvi.tif"
+
+    written = job_dir.write_bytes("tiles/01.bin", b"tile-1")
+    assert written == f"tbx://{_ID}/jobs/20261218/abc123/tiles/01.bin"
+    assert job_dir.read_bytes("tiles/01.bin") == b"tile-1"
+    assert job_dir.read_bytes(written) == b"tile-1"
+    assert job_dir.uri(written) == written
+    assert sync_client.read_bytes(written) == b"tile-1"
+
+    # Prefixed handles reject URIs outside their prefix (including sibling prefixes and the prefix itself).
+    with pytest.raises(ValueError, match="outside prefix"):
+        job_dir.read_bytes(f"tbx://{_ID}/jobs/20261218/other/tiles/01.bin")
+    with pytest.raises(ValueError, match="outside prefix"):
+        job_dir.read_bytes(f"tbx://{_ID}/jobs/20261218/abc123")
+    with pytest.raises(ValueError, match="does not match"):
+        job_dir.read_bytes("tbx://other-bucket/jobs/20261218/abc123/tiles/01.bin")
+
+    # Prefixed open_obstore on LocalStore reads/writes relative to the prefix.
+    scoped_store = job_dir.open_obstore(write=True)
+    assert isinstance(scoped_store, LocalStore)
+    assert bytes(obstore.get(scoped_store, "tiles/01.bin").bytes()) == b"tile-1"
+    obstore.put(scoped_store, "zarr/zmetadata", b"{}")
+    assert (tmp_path / "slug" / "jobs" / "20261218" / "abc123" / "zarr" / "zmetadata").read_bytes() == b"{}"
+
+    # Client.open_obstore("tbx://<slug>/<prefix>") opens the same prefix-scoped store.
+    uri_scoped = sync_client.open_obstore(f"tbx://{_ID}/jobs/20261218/abc123", write=True)
+    assert bytes(obstore.get(uri_scoped, "zarr/zmetadata").bytes()) == b"{}"
+
+    # Prefixed open_obstore on S3Store preserves bucket, credentials, and joins prefix.
+    s3_prefixed = sync_client["managed"].dir("runs/r1").open_obstore(write=True)
+    assert isinstance(s3_prefixed, S3Store)
+    assert s3_prefixed.prefix == "runs/r1"
+
+    # Async parity.
+    aio_client = AsyncClient(transport="http1")
+    aio_dir = aio_client[str(_ID)].dir("jobs/20261218/abc123")
+    assert await aio_dir.read_bytes("tiles/01.bin") == b"tile-1"
+    assert await aio_dir.read_bytes(written) == b"tile-1"
+    assert aio_dir.uri(written) == written
+    with pytest.raises(ValueError, match="outside prefix"):
+        await aio_dir.read_bytes(f"tbx://{_ID}/jobs/20261218/other/tiles/01.bin")
+    aio_scoped = await aio_client.open_obstore(f"tbx://{_ID}/jobs/20261218/abc123", write=False)
+    assert bytes(await (await obstore.get_async(aio_scoped, "zarr/zmetadata")).bytes_async()) == b"{}"
+
+    # MemoryStore does not support prefix-scoped open_obstore.
+    sync_client._location_stores[("mem", True)] = MemoryStore()
+    with pytest.raises(TypeError, match="Prefix-scoped open_obstore is not supported"):
+        sync_client["mem"].dir("sub").open_obstore(write=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+async def test_uuid_relative_read_skips_slug_lookup_and_write_reuses_session_for_reads(
+    location_service: list[object],
+    *,
+    asynchronous: bool,
+) -> None:
+    if asynchronous:
+        client = AsyncClient(transport="http1")
+        # Relative read on UUID does not call GetStorageLocation.
+        assert await client[_ID].read_bytes("test.txt") == b"trigger"
+        assert location_service == [
+            access.CreateStorageAccessSessionRequest(
+                id=must_uuid_to_uuid_message(_ID), access=access.StorageAccessPermission.READ
+            )
+        ]
+        # Passing a tbx:// URI resolves the UUID's slug once and caches it.
+        assert await client[_ID].read_bytes("tbx://trigger-bucket/test.txt") == b"trigger"
+        assert await client[_ID].read_bytes("tbx://trigger-bucket/test.txt") == b"trigger"
+        assert len([r for r in location_service if isinstance(r, locations.GetStorageLocationRequest)]) == 1
+        with pytest.raises(ValueError, match="does not match"):
+            await client[_ID].read_bytes("tbx://other-bucket/test.txt")
+
+        # Write-first followed by read reuses the cached READ_WRITE session instead of opening a READ one.
+        location_service.clear()
+        written_uri = await client[str(_ID)].write_bytes("reuse.txt", b"ok")
+        assert await client[str(_ID)].read_bytes("reuse.txt") == b"ok"
+        assert await client.read_bytes(written_uri) == b"ok"
+        assert location_service == [
+            access.CreateStorageAccessSessionRequest(slug=str(_ID), access=access.StorageAccessPermission.READ_WRITE)
+        ]
+    else:
+        client = Client(transport="http1")
+        assert client[_ID].read_bytes("test.txt") == b"trigger"
+        assert location_service == [
+            access.CreateStorageAccessSessionRequest(
+                id=must_uuid_to_uuid_message(_ID), access=access.StorageAccessPermission.READ
+            )
+        ]
+        assert client[_ID].read_bytes("tbx://trigger-bucket/test.txt") == b"trigger"
+        assert client[_ID].read_bytes("tbx://trigger-bucket/test.txt") == b"trigger"
+        assert len([r for r in location_service if isinstance(r, locations.GetStorageLocationRequest)]) == 1
+        with pytest.raises(ValueError, match="does not match"):
+            client[_ID].read_bytes("tbx://other-bucket/test.txt")
+
+        location_service.clear()
+        written_uri = client[str(_ID)].write_bytes("reuse.txt", b"ok")
+        assert client[str(_ID)].read_bytes("reuse.txt") == b"ok"
+        assert client.read_bytes(written_uri) == b"ok"
+        assert location_service == [
+            access.CreateStorageAccessSessionRequest(slug=str(_ID), access=access.StorageAccessPermission.READ_WRITE)
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+async def test_shared_credentials_slug_uuid_aliasing_asset_reuse_and_prefixed_lru(
+    location_service: list[object],
+    *,
+    asynchronous: bool,
+) -> None:
+    from tilebox.datasets.assets import Asset  # noqa: PLC0415
+
+    lifetime = timedelta(seconds=1)
+
+    if asynchronous:
+        client = AsyncClient(transport="http1")
+
+        # 1. Root + multiple prefixed S3 stores share one SharedCredentialState and renew only once.
+        root = await client["managed"].open_obstore(write=True)
+        sub_a = await client["managed"].dir("jobs/a").open_obstore(write=True)
+        sub_b = await client["managed"].dir("jobs/b").open_obstore(write=True)
+        assert await client["managed"].dir("jobs/a").open_obstore(write=True) is sub_a
+        assert "X-Amz-Credential=seed%2F" in await obstore.sign_async(root, "GET", "k", lifetime)
+        # Seed was already expired (-1 min); renewal runs ONCE and is shared across root, sub_a, and sub_b.
+        assert "X-Amz-Credential=renewed%2F" in await obstore.sign_async(sub_a, "GET", "k", lifetime)
+        assert "X-Amz-Credential=renewed%2F" in await obstore.sign_async(sub_b, "GET", "k", lifetime)
+        assert "X-Amz-Credential=renewed%2F" in await obstore.sign_async(root, "GET", "k", lifetime)
+        assert len(location_service) == 2
+
+        # 2. Opening by slug caches the session under both slug and session.storage_location_id (and records slug).
+        location_service.clear()
+        uri = await client["trigger-bucket"].write_bytes("shared.bin", b"hello")
+        assert await client[_ID].read_bytes("shared.bin") == b"hello"
+        assert client[_ID].uri("shared.bin") == uri
+        assert await client.assets.read_bytes(Asset(key="s", primary=uri)) == b"hello"
+        assert location_service == [
+            access.CreateStorageAccessSessionRequest(
+                slug="trigger-bucket", access=access.StorageAccessPermission.READ_WRITE
+            )
+        ]
+
+        # 3. Prefixed store LRU cache is bounded.
+        for i in range(40):
+            await client["managed"].dir(f"p/{i}").open_obstore(write=True)
+        assert len(client._prefixed_stores) == 32
+    else:
+        client = Client(transport="http1")
+
+        root = client["managed"].open_obstore(write=True)
+        sub_a = client["managed"].dir("jobs/a").open_obstore(write=True)
+        sub_b = client["managed"].dir("jobs/b").open_obstore(write=True)
+        assert client["managed"].dir("jobs/a").open_obstore(write=True) is sub_a
+        assert "X-Amz-Credential=seed%2F" in obstore.sign(root, "GET", "k", lifetime)
+        assert "X-Amz-Credential=renewed%2F" in obstore.sign(sub_a, "GET", "k", lifetime)
+        assert "X-Amz-Credential=renewed%2F" in obstore.sign(sub_b, "GET", "k", lifetime)
+        assert "X-Amz-Credential=renewed%2F" in obstore.sign(root, "GET", "k", lifetime)
+        assert len(location_service) == 2
+
+        location_service.clear()
+        uri = client["trigger-bucket"].write_bytes("shared.bin", b"hello")
+        assert client[_ID].read_bytes("shared.bin") == b"hello"
+        assert client[_ID].uri("shared.bin") == uri
+        assert client.assets.read_bytes(Asset(key="s", primary=uri)) == b"hello"
+        assert location_service == [
+            access.CreateStorageAccessSessionRequest(
+                slug="trigger-bucket", access=access.StorageAccessPermission.READ_WRITE
+            )
+        ]
+
+        for i in range(40):
+            client["managed"].dir(f"p/{i}").open_obstore(write=True)
+        assert len(client._prefixed_stores) == 32
+
+
+def test_tbx_uri_helpers_and_validation() -> None:
+    from pathlib import PurePosixPath  # noqa: PLC0415
+
+    from tilebox.storage import parse_tbx_uri, tbx_uri  # noqa: PLC0415
+
+    uri = tbx_uri("My-Bucket", "flights/scene #1?.tif")
+    assert uri == "tbx://My-Bucket/flights/scene%20%231%3F.tif"
+    slug, path = parse_tbx_uri(uri)
+    assert slug == "My-Bucket"
+    assert path == PurePosixPath("flights/scene #1?.tif")
+    assert tbx_uri(slug, path.parent / "metadata.json") == "tbx://My-Bucket/flights/metadata.json"
+
+    for bad_uri, match in (
+        ("s3://bucket/key", "tbx://"),
+        ("my-bucket/key", "tbx://"),
+        ("tbx://my-bucket", "object path"),
+        ("tbx://my-bucket/", "object path"),
+        ("tbx://bad_slug/file.tif", "slug"),
+        ("tbx://my-bucket/../escape", "bucket-relative"),
+        ("tbx://my-bucket/file.tif?q=1", "query"),
+        ("tbx://my-bucket/file.tif#frag", "fragment"),
+        ("tbx://my-bucket/dir/", "bucket-relative"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            parse_tbx_uri(bad_uri)
+
+    client = Client(transport="http1")
+    with pytest.raises(ValueError, match="tbx://"):
+        client.read_bytes("my-bucket/file.txt")
+    with pytest.raises(ValueError, match="tbx://"):
+        client.open_obstore("my-bucket")
+    with pytest.raises(ValueError, match="slug"):
+        _ = client["bad_slug"]
+    with pytest.raises(ValueError, match="bucket-relative"):
+        client["my-bucket"].dir("../escape")
+    with pytest.raises(ValueError, match="bucket-relative"):
+        client["my-bucket"].dir("tbx://my-bucket/sub")
 
 
 @pytest.mark.parametrize(

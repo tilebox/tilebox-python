@@ -23,6 +23,7 @@ from protobuf.wkt.google.protobuf.empty_pb import Empty
 from _tilebox.time import datetime_to_timestamp
 from _tilebox.uuid import must_uuid_to_uuid_message
 from tilebox.datasets.assets import Asset, AssetCollection
+from tilebox.storage.location_stores import SharedCredentialState
 from tilebox.storage.proto.workflows.v1 import storage_access_pb as access_pb
 from tilebox.workflows import Cache, Client, ExecutionContext, Runner, Task
 from tilebox.workflows.cache import (
@@ -36,7 +37,6 @@ from tilebox.workflows.cache import (
     NoCacheError,
     ObstoreCache,
     _CacheRegistry,
-    _SharedCredentialState,
 )
 from tilebox.workflows.data import ComputedTask, ExecutionStats, Job, JobState, TaskIdentifier
 from tilebox.workflows.data import Task as TaskData
@@ -892,7 +892,7 @@ async def test_shared_credential_state_handles_async_provider() -> None:
             "expires_at": datetime.now(UTC) + timedelta(hours=1),
         }
 
-    shared = _SharedCredentialState(provider)
+    shared = SharedCredentialState(provider)
     entries_cb = shared.for_store()
     raw_cb = shared.for_store()
 

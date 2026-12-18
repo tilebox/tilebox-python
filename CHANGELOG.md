@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `tilebox-storage`: Added `storage[location]` (`LocationStorage` and `AsyncLocationStorage`) with `.dir()`, `.uri()`,
+  and prefix-scoped `open_obstore()`, plus `parse_tbx_uri()` and `tbx_uri()` helpers for `tbx://<slug>/<path>` URIs.
+
+### Changed
+
+- `tilebox-storage`: **Breaking:** Replaced `(location, path)` arguments on `Client` methods (`read_bytes`, `iter_bytes`,
+  `download`, `write_bytes`, `upload`, `open_obstore`, and async `open_geotiff`) with single `tbx://<slug>/<path>` URIs.
+  Index `storage[location]` for bucket-relative paths; `write_bytes()` and `upload()` now return the written object's
+  canonical `tbx://` URI string.
+
 ## [0.71.0] - 2026-12-17
 
 ### Added

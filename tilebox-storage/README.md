@@ -46,9 +46,11 @@ from tilebox.storage import Client
 storage = Client()
 locations = storage.locations()
 metadata = storage.location("scene-archive")
-manifest = storage.read_bytes("scene-archive", "scene/manifest.json")
-bucket = storage.open_obstore("scene-archive", write=True)
-obstore.put(bucket, "scene/manifest-copy.json", manifest)
+manifest = storage.read_bytes("tbx://scene-archive/scene/manifest.json")
+archive = storage["scene-archive"]
+copy_uri = archive.write_bytes("scene/manifest-copy.json", manifest)
+bucket = archive.open_obstore(write=True)
+obstore.put(bucket, "scene/manifest-raw.json", manifest)
 ```
 
 `open_obstore()` requests one access session and returns a native obstore store. Anonymous
@@ -66,11 +68,15 @@ For AWS S3 locations with Requester Pays enabled, obstore signs requests with
 `x-amz-request-payer: requester`. AWS can charge the account whose credentials sign the request.
 Anonymous access cannot be used with Requester Pays.
 
-`read_bytes`, `iter_bytes`, `download`, `write_bytes`, and `upload` on `Client` operate on a
-saved location and object key (and `open_geotiff` on the async client). Use `client.assets` to
-resolve, read, stream, download, or open GeoTIFFs for dataset `Asset`s — including `tbx://<slug>/<path>`
-assets backed by a saved Tilebox storage location. Use async obstore operations with stores opened by
-the async client so it can await credential renewal:
+`read_bytes`, `iter_bytes`, `download`, `write_bytes`, `upload`, and `open_obstore` on `Client`
+take a `tbx://<slug>/<path>` URI (plus `open_geotiff` on the async client). Index `storage[slug]`
+(or `storage[location_uuid]`) and optionally scope it with `.dir("sub/prefix")` to work with
+bucket-relative paths or matching `tbx://` URIs within that scope; `write_bytes` and `upload`
+return the written object's canonical `tbx://` URI. Use `parse_tbx_uri` and `tbx_uri` to split
+or build URIs with `PurePosixPath`. Use `client.assets` to resolve, read, stream, download, or
+open GeoTIFFs for dataset `Asset`s — including `tbx://<slug>/<path>` assets backed by a saved
+Tilebox storage location. Use async obstore operations with stores opened by the async client
+so it can await credential renewal:
 
 ```python
 import obstore
@@ -79,7 +85,7 @@ from tilebox.storage.aio import Client
 
 async def load_manifest():
     storage = Client()
-    bucket = await storage.open_obstore("scene-archive")
+    bucket = await storage["scene-archive"].open_obstore()
     result = await obstore.get_async(bucket, "scene/manifest.json")
     return bytes(await result.bytes_async())
 ```
