@@ -31,7 +31,7 @@ from tilebox.workflows.runner.runner import Runner
 from tilebox.workflows.task import AsyncClients, Task, _TaskClients
 from tilebox.workflows.testing.datasets import InMemoryDatasets
 from tilebox.workflows.testing.jobs import InMemoryJobClient, _uuid7
-from tilebox.workflows.testing.storage import InMemoryStorage
+from tilebox.workflows.testing.storage import InMemoryStorage, _resolve_storage_event_task
 
 if TYPE_CHECKING:
     from obstore.store import ObjectStore
@@ -373,7 +373,8 @@ class TestRunner:
 
     def _round_trip(self, task: TaskT) -> TaskT:
         Runner.validate_task(type(task))
-        serialized = task._serialize()  # noqa: SLF001
+        resolved = _resolve_storage_event_task(task, self._storage)
+        serialized = resolved._serialize()  # noqa: SLF001
         return cast(TaskT, type(task)._deserialize(serialized, self._runner_context))  # noqa: SLF001
 
     def _build_context(
@@ -436,7 +437,8 @@ class TestRunner:
         raise_on_failure: bool,
     ) -> TaskResult[TaskT]:
         self._check_registered(task)
-        serialized = task._serialize()  # noqa: SLF001
+        resolved = _resolve_storage_event_task(task, self._storage)
+        serialized = resolved._serialize()  # noqa: SLF001
         all_logs: list[LogEntry] = []
 
         for attempt in range(1, max_retries + 2):

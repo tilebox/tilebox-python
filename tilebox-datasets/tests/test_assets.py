@@ -845,8 +845,11 @@ def test_asset_string_locations_href_and_tbx_validation() -> None:
         "tbx://my-bucket/%2e%2e/a.tif",
         "tbx://my-bucket/%2Fa.tif",
         "tbx://my-bucket/a%00b.tif",
+        "tbx://my-bucket/a//b.tif",
+        "tbx://my-bucket/a\\b.tif",
+        "tbx://my-bucket/dir/",
     ):
-        with pytest.raises(ValueError, match=r"tbx://|bucket-relative"):
+        with pytest.raises(ValueError, match=r"tbx://|bucket-relative|storage location slug"):
             AssetCollection.from_assets([Asset(key="bad", primary=bad_href)])
 
     with pytest.raises(ValueError, match="cannot specify STAC storage or authentication schemes"):

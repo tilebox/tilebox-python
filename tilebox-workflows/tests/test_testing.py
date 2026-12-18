@@ -388,7 +388,7 @@ def test_local_folder_storage_and_cache(tmp_path: Path) -> None:
     # Root folder storage + folder cache
     runner_from_dirs = TestRunner(storage=storage_dir, cache=cache_dir)
     assert not runner_from_dirs.storage.exists("tbx://never-touched/missing.txt")
-    assert runner_from_dirs.storage.list_keys("never-touched") == []
+    assert runner_from_dirs.storage.list_keys("tbx://never-touched") == []
     assert not (storage_dir / "never-touched").exists()
     assert runner_from_dirs.storage.opened == ()
 
@@ -398,7 +398,8 @@ def test_local_folder_storage_and_cache(tmp_path: Path) -> None:
     opened_before_check = runner_from_dirs.storage.opened
     assert runner_from_dirs.storage.exists(f"tbx://results/{output_key}")
     assert not runner_from_dirs.storage.exists(f"tbx://results/{output_key}/nested")
-    assert runner_from_dirs.storage.list_keys("results") == [output_key]
+    assert runner_from_dirs.storage.list_keys("tbx://results") == [output_key]
+    assert runner_from_dirs.storage.list_keys(f"tbx://results/{job.job_id}") == [output_key]
     assert runner_from_dirs.storage.opened == opened_before_check
     assert job.cache.get("persisted", type=int) == 123
     assert any(cache_dir.rglob("*"))
@@ -413,7 +414,7 @@ def test_local_folder_storage_and_cache(tmp_path: Path) -> None:
     assert mixed.storage.opened == (("inputs", False), ("results", True))
     assert mixed.storage.exists(uri)
     assert not mixed.storage.exists("tbx://results/missing.bin")
-    assert mixed.storage.list_keys("results") == ["out.bin"]
+    assert mixed.storage.list_keys("tbx://results") == ["out.bin"]
 
 
 def test_cache_disabled_and_named_caches() -> None:
@@ -571,8 +572,32 @@ def test_custom_runner_context_and_storage_slug_cache() -> None:
             assert isinstance(context.runner_context, CustomRunnerContext)
             context.cache["scaled"] = self.value * context.runner_context.scale
 
-    # Storage-location cache slug resolves automatically through InMemoryStorage
-    test_runner = TestRunner(cache=Cache("prod-cache-slug"), runner_context=CustomRunnerContext(scale=10))
+    # Storage-location cache URI resolves automatically through InMemoryStorage
+    test_runner = TestRunner(cache=Cache("tbx://prod-cache-slug/cache"), runner_context=CustomRunnerContext(scale=10))
     job = test_runner.run_job(ScaledTask(value=4))
     assert job.cache.get("scaled", type=int) == 40
     assert ("prod-cache-slug", True) in test_runner.storage.opened
+
+
+def test_storage_event_task_once_runs_in_test_runner() -> None:
+    from tilebox.workflows.automations import StorageEventTask  # noqa: PLC0415
+
+    class ProcessUpload(StorageEventTask):
+        def execute(self, context: ExecutionContext) -> None:
+            loc = context.storage[self.trigger.storage_location_id]
+            raw = loc.read_bytes(self.trigger.object_key)
+            uri = loc.write_bytes("processed.txt", raw.upper())
+            context.cache["uri"] = uri
+
+    storage = InMemoryStorage()
+    storage.write_bytes("tbx://scene-archive/2026/a.txt", b"hello")
+    test_runner = TestRunner(storage=storage)
+
+    job = test_runner.run_job(ProcessUpload().once("tbx://scene-archive/2026/a.txt"))
+    assert job.state == JobState.COMPLETED
+    assert job.cache.get("uri", type=str) == "tbx://scene-archive/processed.txt"
+    assert storage.read_bytes("tbx://scene-archive/processed.txt") == b"HELLO"
+
+    # InMemoryJobClient.submit also accepts StorageEventTask.once("tbx://...")
+    submitted = test_runner.jobs.submit("backfill", ProcessUpload().once("tbx://scene-archive/2026/a.txt"))
+    assert submitted.state == JobState.SUBMITTED

@@ -451,7 +451,7 @@ class Client:
         """Sub-client for resolving and reading dataset assets."""
         return self._assets
 
-    def locations(self) -> list[StorageLocation]:
+    def list_locations(self) -> list[StorageLocation]:
         """List all saved storage locations visible to the current credentials.
 
         Returns:
@@ -463,23 +463,23 @@ class Client:
             self._record_location_identity(item.id, item.slug)
         return items
 
-    def location(self, slug: str | UUID) -> StorageLocation:
-        """Fetch metadata for a single saved storage location.
+    def get_location_info(self, location: str | UUID) -> StorageLocation:
+        """Fetch metadata and configuration for a single saved storage location.
 
         Args:
-            slug: Storage location slug (1-100 letters, digits, or hyphens) or UUID.
+            location: Storage location slug (1-100 letters, digits, or hyphens) or UUID.
 
         Returns:
             `StorageLocation` metadata without stored credentials.
 
         Raises:
-            ValueError: If `slug` is a string that does not match the slug format.
-            NotFoundError: If no accessible storage location matches `slug`.
+            ValueError: If `location` is a string that does not match the slug format.
+            NotFoundError: If no accessible storage location matches `location`.
         """
         request = (
-            pb.GetStorageLocationRequest(id=must_uuid_to_uuid_message(slug))
-            if isinstance(slug, UUID)
-            else pb.GetStorageLocationRequest(slug=validate_slug(slug))
+            pb.GetStorageLocationRequest(id=must_uuid_to_uuid_message(location))
+            if isinstance(location, UUID)
+            else pb.GetStorageLocationRequest(slug=validate_slug(location))
         )
         loc = StorageLocation.from_message(self._service.get_storage_location(request))
         self._record_location_identity(loc.id, loc.slug)
@@ -490,7 +490,7 @@ class Client:
             return validate_slug(location)
         if (cached := self._location_slugs.get(location)) is not None:
             return cached
-        return self.location(location).slug
+        return self.get_location_info(location).slug
 
     def list_events(
         self, slug: str, *, limit: int = 100, starting_after: StorageSubscriptionEvent | UUID | None = None
@@ -511,9 +511,10 @@ class Client:
         """
         if not 1 <= limit <= 100:
             raise ValueError("limit must be between 1 and 100")
+        validated_slug = validate_slug(slug)
         cursor = starting_after.id if isinstance(starting_after, StorageSubscriptionEvent) else starting_after
         request = pb.ListStorageSubscriptionEventsRequest(
-            storage_location_slug=slug, page=Pagination(limit, cursor).to_message()
+            storage_location_slug=validated_slug, page=Pagination(limit, cursor).to_message()
         )
         response = self._service.list_storage_subscription_events(request)
         return [StorageSubscriptionEvent.from_message(event) for event in response.events]

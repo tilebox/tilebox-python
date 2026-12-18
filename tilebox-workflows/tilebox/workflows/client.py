@@ -167,7 +167,7 @@ class Client:
         Args:
             cluster: Target cluster or slug. Uses the account's default cluster when `None`.
             tasks: `Task` subclasses this runner can execute.
-            cache: Default job cache (`Cache(...)`, storage location slug or UUID, local `Path`,
+            cache: Default job cache (`Cache(...)`, `"tbx://<slug>[/<prefix>]"` URI, storage location UUID, local `Path`,
                 or `obstore` store). Mutually exclusive with `caches`. Legacy `JobCache` is deprecated.
             context: Custom `RunnerContext` subclass instantiated once per runner for shared
                 resources. Defaults to `RunnerContext`.

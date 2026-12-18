@@ -1,9 +1,8 @@
 from dataclasses import replace
-from typing import Self, TypeAlias
+from typing import Self
 from uuid import UUID
 
-from tilebox.storage.data import StorageLocation
-from tilebox.storage.objects import validate_slug
+from _tilebox.storage_uri import parse_tbx_uri
 from tilebox.storage.proto.workflows.v1.storage_location_pb import (
     TriggeredStorageEvent as TriggeredStorageEventMessage,
 )
@@ -13,8 +12,6 @@ from tilebox.workflows.data import (
 )
 from tilebox.workflows.task import RunnerContext, Task, deserialize_task, serialize_task
 from tilebox.workflows.v1.automation_pb import Automation as AutomationMessage
-
-StorageLocationLike: TypeAlias = StorageLocation | UUID | str
 
 _NIL_UUID = UUID(int=0)
 
@@ -49,7 +46,7 @@ class StorageEventTask(Task):
         if pending_slug is not None:
             raise ValueError(
                 f"StorageEventTask trigger slug {pending_slug!r} must be resolved before "
-                "serialization. Submit via JobClient.submit() or pass a StorageLocation or UUID to task.once()."
+                "serialization. Submit via JobClient.submit() or run via TestRunner."
             )
         trigger: TriggeredStorageEvent = getattr(self, "trigger", _NOT_TRIGGERED)
         if trigger == _NOT_TRIGGERED:
@@ -75,48 +72,37 @@ class StorageEventTask(Task):
 
     def once(
         self,
-        storage_location: StorageLocationLike,
-        object_key: str,
+        uri: str,
         event_type: StorageEventType = StorageEventType.CREATED,
     ) -> Self:
         """Return a copy of this task armed with a one-off synthetic storage event.
 
         Args:
-            storage_location: `StorageLocation`, storage location UUID, or storage location slug.
-                Slugs are resolved to a UUID when submitted through `JobClient.submit()`.
-            object_key: Bucket-relative object key for the synthetic event.
-            event_type: Kind of storage event to simulate. Defaults to `StorageEventType.CREATED`.
+            uri: Tilebox storage URI pointing to the object, such as ``"tbx://scene-archive/2026/scene.tif"``.
+                The location slug is resolved to its UUID when submitted through ``JobClient.submit()``
+                or run through ``TestRunner``.
+            event_type: Kind of storage event to simulate. Defaults to ``StorageEventType.CREATED``.
 
         Returns:
             Copy of this task with its synthetic trigger attached.
 
         Raises:
-            TypeError: If `storage_location` is not a `StorageLocation`, `UUID`, or `str`.
-            ValueError: If `storage_location` is an invalid slug string or a nil UUID.
+            TypeError: If ``uri`` is not a ``str``.
+            ValueError: If ``uri`` is not a valid ``tbx://<slug>/<path>`` URI.
         """
-        if isinstance(storage_location, str):
-            slug = validate_slug(storage_location)
-            copy = replace(self)
-            copy._storage_location_slug = slug  # noqa: SLF001
-            copy.trigger = TriggeredStorageEvent(_NIL_UUID, event_type, object_key)
-            return copy
+        slug, path = parse_tbx_uri(uri)
+        copy = replace(self)
+        copy._storage_location_slug = slug  # noqa: SLF001
+        copy.trigger = TriggeredStorageEvent(_NIL_UUID, event_type, path.as_posix())
+        return copy
 
-        if isinstance(storage_location, StorageLocation):
-            location_id = storage_location.id
-        elif isinstance(storage_location, UUID):
-            location_id = storage_location
-        else:
-            raise TypeError(
-                "Expected storage_location to be a StorageLocation, UUID, or slug string, "
-                f"got {type(storage_location).__name__}"
-            )
-
+    def _with_resolved_location(self, location_id: UUID) -> Self:
+        """Return a copy with ``trigger.storage_location_id`` bound to ``location_id``."""
         if not isinstance(location_id, UUID):
-            raise TypeError(f"Expected StorageLocation.id to be a UUID, got {type(location_id).__name__}")
+            raise TypeError(f"Expected location_id to be a UUID, got {type(location_id).__name__}")
         if location_id == _NIL_UUID:
             raise ValueError("Storage location UUID must not be Nil")
-
         copy = replace(self)
         copy._storage_location_slug = None  # noqa: SLF001
-        copy.trigger = TriggeredStorageEvent(location_id, event_type, object_key)
+        copy.trigger = replace(self.trigger, storage_location_id=location_id)
         return copy

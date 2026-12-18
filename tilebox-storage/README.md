@@ -44,8 +44,8 @@ import obstore
 from tilebox.storage import Client
 
 storage = Client()
-locations = storage.locations()
-metadata = storage.location("scene-archive")
+locations = storage.list_locations()
+metadata = storage.get_location_info("scene-archive")
 manifest = storage.read_bytes("tbx://scene-archive/scene/manifest.json")
 archive = storage["scene-archive"]
 copy_uri = archive.write_bytes("scene/manifest-copy.json", manifest)

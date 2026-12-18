@@ -44,7 +44,7 @@ from tilebox.workflows.observability.tracing import NoopWorkflowTracer
 from tilebox.workflows.runner.executor import TaskExecutor
 from tilebox.workflows.runner.worker_server import WorkerServer
 from tilebox.workflows.task import TaskMeta
-from tilebox.workflows.testing import TestRunner
+from tilebox.workflows.testing import InMemoryStorage, TestRunner
 from tilebox.workflows.v1 import core_pb, worker_pb
 from tilebox.workflows.v1.worker_connect import WorkerServiceClientSync
 
@@ -123,9 +123,12 @@ def test_cache_config_validation_and_normalization() -> None:
     store = MemoryStore()
     loc_id = uuid4()
 
-    runner_slug = Runner(cache="results")
-    assert runner_slug.caches == {"default": Cache("results", prefix="cache", codec="msgspec")}
-    assert runner_slug.cache == Cache("results")
+    runner_uri = Runner(cache="tbx://results/cache")
+    assert runner_uri.caches == {"default": Cache("tbx://results/cache", codec="msgspec")}
+    assert runner_uri.cache == Cache("tbx://results/cache")
+
+    runner_root = Runner(cache="tbx://results")
+    assert runner_root.caches == {"default": Cache("tbx://results")}
 
     runner_uuid = Runner(cache=loc_id)
     assert runner_uuid.caches == {"default": Cache(loc_id)}
@@ -140,32 +143,43 @@ def test_cache_config_validation_and_normalization() -> None:
 
     runner_named = Runner(
         caches={
-            "default": "results",
-            "scratch": Cache("scratch-bucket", prefix="", codec="cloudpickle"),
-            "custom": Cache(store, prefix="team/runs", codec=_ReversingCodec()),
+            "default": "tbx://results/cache",
+            "scratch": Cache("tbx://scratch-bucket/tmp", codec="cloudpickle"),
+            "custom": Cache(store, codec=_ReversingCodec()),
         }
     )
     assert set(runner_named.caches) == {"default", "scratch", "custom"}
-    assert runner_named.caches["scratch"].prefix == ""
+    assert runner_named.caches["scratch"].target == "tbx://scratch-bucket/tmp"
     assert runner_named.caches["scratch"].codec == "cloudpickle"
 
     with pytest.raises(ValueError, match="not both"):
-        Runner(cache="a", caches={"b": "b"})
+        Runner(cache="tbx://a", caches={"b": "tbx://b"})
 
     with pytest.raises(ValueError, match="'Scratch' and 'scratch' differ only by case"):
         Runner(caches={"Scratch": store, "scratch": store})
 
     with pytest.raises(ValueError, match="Invalid cache name"):
-        Runner(caches={"bad/name": "results"})
+        Runner(caches={"bad/name": "tbx://results"})
 
     with pytest.raises(ValueError, match="Invalid cache name"):
-        Runner(caches={"-bad": "results"})
+        Runner(caches={"-bad": "tbx://results"})
 
     with pytest.raises(ValueError, match="Invalid cache name"):
-        Runner(caches={"a" * 65: "results"})
+        Runner(caches={"a" * 65: "tbx://results"})
 
-    with pytest.raises(ValueError, match="Invalid storage location slug"):
-        Cache("bad/slug")
+    for bad_uri in (
+        "results",
+        "/var/cache/tilebox",
+        "s3://results/cache",
+        "tbx://bad slug/cache",
+        "tbx://results/a/../b",
+        "tbx://results/a//b",
+        "tbx://results/a/./b",
+        "tbx://results/a\\b",
+        "tbx://results/a\x00b",
+    ):
+        with pytest.raises(ValueError, match=r"(?i)expected a"):
+            Cache(bad_uri)
 
     with pytest.raises(ValueError, match="Nil"):
         Cache(UUID(int=0))
@@ -173,15 +187,11 @@ def test_cache_config_validation_and_normalization() -> None:
     with pytest.raises(TypeError, match="Invalid cache target"):
         Cache(123)  # ty: ignore[invalid-argument-type]
 
-    for bad_prefix in ("/jobs", "jobs/", "a//b", "a/../b", "a/./b", "a\\b", "a\x00b"):
-        with pytest.raises(ValueError, match="prefix"):
-            Cache("results", prefix=bad_prefix)
-
     with pytest.raises(ValueError, match="Unknown cache codec"):
-        Cache("results", codec="pickle")  # ty: ignore[invalid-argument-type]
+        Cache("tbx://results", codec="pickle")  # ty: ignore[invalid-argument-type]
 
     with pytest.raises(TypeError, match="Invalid cache codec"):
-        Cache("results", codec=object())  # ty: ignore[invalid-argument-type]
+        Cache("tbx://results", codec=object())  # ty: ignore[invalid-argument-type]
 
     with pytest.warns(DeprecationWarning, match="InMemoryCache"):
         legacy = InMemoryCache()
@@ -212,7 +222,7 @@ def test_client_runner_rejects_conflicting_cache_args_before_networking(monkeypa
         client = Client(url="http://127.0.0.1:1", token="tok")  # noqa: S106
     with patch.object(client, "clusters") as clusters:
         with pytest.raises(ValueError, match="not both"):
-            client.runner(cache="a", caches={"b": "b"})
+            client.runner(cache="tbx://a", caches={"b": "tbx://b"})
         clusters.assert_not_called()
 
 
@@ -289,7 +299,7 @@ def test_default_reader_rejects_cloudpickle_and_arbitrary_blobs(
         pickled_views["default"]["json_entry"]
 
     # Raw unframed bytes placed directly in entries/ must also be rejected.
-    obstore.put(store, f"cache/20261203/{job_id}/default/entries/rogue", pickle.dumps({"evil": True}))
+    obstore.put(store, f"20261203/{job_id}/default/entries/rogue", pickle.dumps({"evil": True}))
     with pytest.raises(ValueError, match="codec 'msgspec'"):
         msgspec_views["default"]["rogue"]
 
@@ -305,7 +315,7 @@ def test_cloudpickle_fast_paths_raw_bytes(monkeypatch: pytest.MonkeyPatch, tmp_p
     pickled_views["default"]["tile.tif"] = payload
     assert pickled_views["default"].get("tile.tif", type=bytes) == payload
 
-    raw_stored = bytes(obstore.get(store, f"cache/20261203/{job_id}/default/entries/tile.tif").bytes())
+    raw_stored = bytes(obstore.get(store, f"20261203/{job_id}/default/entries/tile.tif").bytes())
     assert raw_stored == b"\x01B" + payload
 
 
@@ -381,7 +391,7 @@ def test_custom_codec_roundtrip_and_type_check(tmp_path: Path) -> None:
     cache = sync_views["default"]
 
     cache["payload"] = {"nums": [1, 2, 3]}
-    raw = bytes(obstore.get(store, f"cache/20261203/{job_id}/default/entries/payload").bytes())
+    raw = bytes(obstore.get(store, f"20261203/{job_id}/default/entries/payload").bytes())
     assert raw == msgspec.json.encode({"nums": [1, 2, 3]})[::-1]
     assert cache.get("payload", type=dict[str, list[int]]) == {"nums": [1, 2, 3]}
     with pytest.raises(msgspec.ValidationError):
@@ -391,15 +401,19 @@ def test_custom_codec_roundtrip_and_type_check(tmp_path: Path) -> None:
 def test_date_partitioned_key_layout_and_groups(tmp_path: Path) -> None:
     job_id = _ulid_uuid(datetime(2026, 12, 3, 15, 30, tzinfo=UTC))
     store = LocalStore(tmp_path)
+    storage = InMemoryStorage(root=tmp_path)
     sync_views, _, _ = _views_for_job(
         {
             "default": Cache(store),
-            "rootless": Cache(store, prefix=""),
+            "prefixed": Cache("tbx://bucket/team/cache"),
+            "root": Cache("tbx://bucket"),
         },
         job_id,
+        storage=storage,
     )
     cache = sync_views["default"]
-    rootless = sync_views["rootless"]
+    prefixed = sync_views["prefixed"]
+    root = sync_views["root"]
 
     cache["top"] = {"kind": "exact"}
     scene = cache.group("scene")
@@ -407,12 +421,16 @@ def test_date_partitioned_key_layout_and_groups(tmp_path: Path) -> None:
     assert not hasattr(scene, "open_store")
     scene["summary"] = {"tiles": 12}
     scene.group("sub")["leaf"] = 99
-    rootless["item"] = "ok"
+    prefixed["item"] = "ok"
+    root["item"] = "at-root"
 
-    # Physical paths on disk match <prefix>/YYYYMMDD/<job-id>/<cache-name>/entries/...
-    assert (tmp_path / "cache" / "20261203" / str(job_id) / "default" / "entries" / "top").is_file()
-    assert (tmp_path / "cache" / "20261203" / str(job_id) / "default" / "entries" / "scene" / "summary").is_file()
-    assert (tmp_path / "20261203" / str(job_id) / "rootless" / "entries" / "item").is_file()
+    # Physical paths on disk match [<uri-prefix>/]YYYYMMDD/<job-id>/<cache-name>/entries/...
+    assert (tmp_path / "20261203" / str(job_id) / "default" / "entries" / "top").is_file()
+    assert (tmp_path / "20261203" / str(job_id) / "default" / "entries" / "scene" / "summary").is_file()
+    assert (
+        tmp_path / "bucket" / "team" / "cache" / "20261203" / str(job_id) / "prefixed" / "entries" / "item"
+    ).is_file()
+    assert (tmp_path / "bucket" / "20261203" / str(job_id) / "root" / "entries" / "item").is_file()
 
     # Exact lookup vs group listing
     assert cache["top"] == {"kind": "exact"}
@@ -457,7 +475,7 @@ def test_date_overflow_and_key_validation(tmp_path: Path) -> None:
     overflow_id = UUID(int=(0xFFFFFFFFFFFF << 80) | 1)
     overflow_views, _, _ = _views_for_job({"default": Cache(store)}, overflow_id)
     overflow_views["default"]["k"] = 1
-    assert (tmp_path / "cache" / "00000000" / str(overflow_id) / "default" / "entries" / "k").is_file()
+    assert (tmp_path / "00000000" / str(overflow_id) / "default" / "entries" / "k").is_file()
 
     # Key & group validation prevents path traversal
     cache = overflow_views["default"]
@@ -486,7 +504,7 @@ def test_open_store_raw_isolation_local_and_memory(tmp_path: Path) -> None:
     assert bytes(obstore.get(raw1, "scene/weather.zarr/0.0").bytes()) == b"chunk-data"
     assert obstore.open_reader(raw1, "scene/weather.zarr/0.0").read() == b"chunk-data"
     assert (
-        tmp_path / "cache" / "20261203" / str(job1) / "default" / "raw" / "scene" / "weather.zarr" / "0.0"
+        tmp_path / "20261203" / str(job1) / "default" / "raw" / "scene" / "weather.zarr" / "0.0"
     ).read_bytes() == b"chunk-data"
 
     # Raw files never leak into entries listing; entries never leak into raw listing
@@ -752,7 +770,7 @@ def test_storage_location_lazy_open_write_access_renewal_and_worker_server(  # n
             assert bytes(obstore.get(raw_store, "a.bin").bytes()) == b"a"
 
     # Standalone Runner construction performs zero RPCs
-    runner = Runner(tasks=[WriteTask, ReadAfterRenewalTask], cache="results")
+    runner = Runner(tasks=[WriteTask, ReadAfterRenewalTask], cache="tbx://results/cache")
     assert session_calls == []
 
     monkeypatch.setenv("TILEBOX_RUNTIME_DIR", str(tmp_path))

@@ -112,8 +112,8 @@ report that field, rather than reporting `False`.
 
 ## Job caches
 
-Configure job-scoped caches on `Runner` or `client.runner()` by passing a saved Tilebox storage location slug,
-a local `Path`, a writable `obstore` store, or `tilebox.workflows.Cache(...)` for custom prefixes or codecs:
+Configure job-scoped caches on `Runner` or `client.runner()` by passing a `"tbx://<slug>[/<prefix>]"` URI,
+a local `Path`, a writable `obstore` store, or `tilebox.workflows.Cache(...)` for a custom codec:
 
 ```python
 from tilebox.workflows import Cache, Runner
@@ -121,8 +121,8 @@ from tilebox.workflows import Cache, Runner
 runner = Runner(
     tasks=[MyFirstTask],
     caches={
-        "default": "results",
-        "scratch": Cache("scratch", prefix="tmp"),
+        "default": "tbx://results/cache",
+        "scratch": Cache("tbx://scratch/tmp", codec="cloudpickle"),
     },
 )
 ```

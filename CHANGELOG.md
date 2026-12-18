@@ -15,9 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `tilebox-storage`: **Breaking:** Replaced `(location, path)` arguments on `Client` methods (`read_bytes`, `iter_bytes`,
-  `download`, `write_bytes`, `upload`, `open_obstore`, and async `open_geotiff`) with single `tbx://<slug>/<path>` URIs.
-  Index `storage[location]` for bucket-relative paths; `write_bytes()` and `upload()` now return the written object's
-  canonical `tbx://` URI string.
+  `download`, `write_bytes`, `upload`, `open_obstore`, and async `open_geotiff`) with single `tbx://<slug>/<path>` URIs,
+  and renamed `locations()` / `location()` to `list_locations()` / `get_location_info()`. Index `storage[location]` for
+  bucket-relative paths; `write_bytes()` and `upload()` now return the written object's canonical `tbx://` URI string.
+- `tilebox-workflows`: **Breaking:** Replaced `StorageEventTask.once(storage_location, object_key, ...)` with
+  `StorageEventTask.once(uri, event_type=...)` taking a single `tbx://<slug>/<path>` URI. `JobClient.submit()` and
+  `TestRunner` resolve the location slug automatically.
+- `tilebox-workflows`: **Breaking:** `Runner(cache=...)` and `Cache(...)` now take `"tbx://<slug>[/<prefix>]"` URIs for
+  string targets instead of bare storage location slugs, and `Cache.prefix` has been removed. Entries are written under
+  `<YYYYMMDD>/<job_id>/<name>/` directly beneath the target's path (pass `"tbx://<slug>/cache"` when sharing a bucket).
 
 ## [0.71.0] - 2026-12-17
 

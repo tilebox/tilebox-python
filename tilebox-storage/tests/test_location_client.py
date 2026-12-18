@@ -175,23 +175,28 @@ async def test_list_events_by_slug() -> None:
     for limit in (0, 101):
         with pytest.raises(ValueError, match="limit"):
             client.list_events("scene-archive", limit=limit)
+    for bad_slug in ("", "tbx://scene-archive", "bad/slug"):
+        with pytest.raises(ValueError, match="slug"):
+            client.list_events(bad_slug)
+        with pytest.raises(ValueError, match="slug"):
+            await aio.list_events(bad_slug)
 
 
 @pytest.mark.usefixtures("location_service")
 def test_sync_location_session(tmp_path: Path) -> None:
     client = Client(transport="http1")
-    assert [(item.name, item.default_prefix) for item in client.locations()] == [
+    assert [(item.name, item.default_prefix) for item in client.list_locations()] == [
         ("slug", ""),
         ("trigger", "scenes/raw/"),
     ]
-    assert client.location(str(_ID)).slug == str(_ID)
-    assert client.location(str(_ID)).id == UUID(int=17)
+    assert client.get_location_info(str(_ID)).slug == str(_ID)
+    assert client.get_location_info(str(_ID)).id == UUID(int=17)
     bucket = client.open_obstore("tbx://ambient")
     assert isinstance(bucket, S3Store)
     assert bucket.config["request_payer"] == "true"
     with pytest.raises(ValueError, match="anonymous"):
         client["anonymous"].open_obstore()
-    trigger = client.location(_ID)
+    trigger = client.get_location_info(_ID)
     assert (trigger.slug, trigger.default_prefix) == ("trigger-bucket", "scenes/raw/")
     store = client[str(_ID)].open_obstore(write=True)
     assert client[_ID].read_bytes("test.txt") == b"trigger"
@@ -204,13 +209,13 @@ def test_sync_location_session(tmp_path: Path) -> None:
 @pytest.mark.usefixtures("location_service")
 async def test_async_location_session(tmp_path: Path) -> None:
     client = AsyncClient(transport="http1")
-    assert [(item.name, item.default_prefix) for item in await client.locations()] == [
+    assert [(item.name, item.default_prefix) for item in await client.list_locations()] == [
         ("slug", ""),
         ("trigger", "scenes/raw/"),
     ]
-    trigger = await client.location(_ID)
+    trigger = await client.get_location_info(_ID)
     assert (trigger.slug, trigger.default_prefix) == ("trigger-bucket", "scenes/raw/")
-    assert (await client.location(_ID)).id == _ID
+    assert (await client.get_location_info(_ID)).id == _ID
     store = await client[str(_ID)].open_obstore(write=True)
     assert await client[_ID].download("test.txt", tmp_path / "download") == tmp_path / "download"
     assert await client.read_bytes("tbx://trigger-bucket/test.txt") == b"trigger"

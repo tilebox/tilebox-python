@@ -22,7 +22,7 @@ class NoCacheError(ValueError):
 
 def _warn_legacy_cache(class_name: str, stacklevel: int = 3) -> None:
     warnings.warn(
-        f"{class_name} is deprecated; configure Runner(cache=...) with a storage location slug, "
+        f"{class_name} is deprecated; configure Runner(cache=...) with a 'tbx://<slug>[/<prefix>]' URI, "
         "obstore ObjectStore, or tilebox.workflows.Cache(...) and use context.cache instead.",
         DeprecationWarning,
         stacklevel=stacklevel,

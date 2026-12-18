@@ -24,6 +24,7 @@ from uuid import UUID
 
 import msgspec
 
+from _tilebox.storage_uri import parse_tbx_store_uri
 from tilebox.workflows.legacy_cache import (
     AmazonS3Cache,
     AzureBlobCache,
@@ -70,7 +71,6 @@ _V = TypeVar("_V")
 
 _DEFAULT_CACHE_NAME = "default"
 _CACHE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_SLUG_RE = re.compile(r"^[a-zA-Z0-9-]{1,100}$")
 _NIL_UUID = UUID(int=0)
 
 _RAW_BYTES_PREFIX = b"\x01B"
@@ -194,10 +194,7 @@ def _validate_relative_path(path: str, *, allow_empty: bool, label: str) -> str:
 
 def _validate_target(target: CacheTarget) -> None:
     if isinstance(target, str):
-        if not _SLUG_RE.fullmatch(target):
-            raise ValueError(
-                f"Invalid storage location slug {target!r}: expected 1-100 ASCII letters, digits, or hyphens."
-            )
+        parse_tbx_store_uri(target)
         return
     if isinstance(target, UUID):
         if target == _NIL_UUID:
@@ -211,9 +208,16 @@ def _validate_target(target: CacheTarget) -> None:
         if isinstance(target, (S3Store, GCSStore, AzureStore, LocalStore, MemoryStore)):
             return
     raise TypeError(
-        f"Invalid cache target {type(target).__name__!r}: expected a storage location slug, UUID, Path, "
-        "or writable obstore ObjectStore."
+        f"Invalid cache target {type(target).__name__!r}: expected a 'tbx://<slug>[/<prefix>]' URI, "
+        "storage location UUID, Path, or writable obstore ObjectStore."
     )
+
+
+def _target_prefix(target: CacheTarget) -> str:
+    if isinstance(target, str):
+        _, prefix = parse_tbx_store_uri(target)
+        return prefix
+    return ""
 
 
 def _resolve_codec(codec: CacheCodecLike) -> CacheCodec:
@@ -239,32 +243,31 @@ class Cache:
     """Configuration for a job-scoped workflow runner cache.
 
     Performs local validation only and no network I/O at construction time. When `target` is a
-    saved Tilebox storage location (slug or UUID), the runner lazily opens it once with write
-    access using the runner's credentials.
+    saved Tilebox storage location (`"tbx://<slug>"`, `"tbx://<slug>/<prefix>"`, or a location
+    `UUID`), the runner lazily opens it once with write access using the runner's credentials.
+    Job entries are always written under `<YYYYMMDD>/<job_id>/<cache_name>/` relative to the
+    target's path.
 
     Args:
-        target: Saved Tilebox storage location slug or UUID, local `Path` directory (opened lazily
-            as a `LocalStore` with `mkdir=True`), or writable `obstore` store such as `MemoryStore()`.
-        prefix: Relative POSIX prefix inside the bucket or store. Defaults to `"cache"`; pass `""`
-            to store jobs at the root.
+        target: Tilebox storage URI (`"tbx://<slug>"` or `"tbx://<slug>/<prefix>"`), saved storage
+            location `UUID`, local `Path` directory (opened lazily as a `LocalStore` with
+            `mkdir=True`), or writable `obstore` store such as `MemoryStore()`.
         codec: Entry serializer: `"msgspec"` (default, raw `bytes` plus JSON/dataclasses),
             `"cloudpickle"` (opt-in for trusted writers, requires the `cloudpickle` package), or a
             custom `CacheCodec` implementing `dumps(value) -> bytes` and `loads(data) -> Any`.
 
     Raises:
         TypeError: If `target` or `codec` has an unsupported type.
-        ValueError: If `target` is an invalid slug or Nil UUID, `prefix` is not a clean relative
-            POSIX path, or `codec` is an unknown string name.
+        ValueError: If `target` is an invalid `tbx://` URI or Nil UUID, or `codec` is an unknown
+            string name.
     """
 
     target: CacheTarget
     _: KW_ONLY
-    prefix: str = "cache"
     codec: CacheCodecLike = "msgspec"
 
     def __post_init__(self) -> None:
         _validate_target(self.target)
-        _validate_relative_path(self.prefix, allow_empty=True, label="prefix")
         _resolve_codec(self.codec)
 
 
@@ -290,7 +293,7 @@ def _normalize_caches(
             if warn_legacy and not isinstance(cache, _NoLegacyCache):
                 warnings.warn(
                     f"Passing legacy {type(cache).__name__} to Runner(cache=...) is deprecated; "
-                    "pass a storage location slug or tilebox.workflows.Cache(...) instead.",
+                    "pass a 'tbx://<slug>[/<prefix>]' URI or tilebox.workflows.Cache(...) instead.",
                     DeprecationWarning,
                     stacklevel=3,
                 )
@@ -312,7 +315,7 @@ def _normalize_caches(
             if isinstance(config, JobCache):
                 raise TypeError(
                     f"Cache {name!r} uses deprecated {type(config).__name__}, which is not supported in 'caches'. "
-                    "Use a storage location slug, obstore ObjectStore, or tilebox.workflows.Cache(...)."
+                    "Use a 'tbx://<slug>[/<prefix>]' URI, obstore ObjectStore, or tilebox.workflows.Cache(...)."
                 )
             normalized[name] = _as_cache(config)
         return normalized, None
@@ -437,7 +440,8 @@ class _CacheRegistry:
         if isinstance(target, (str, UUID)):
             if self._storage is None:
                 raise RuntimeError("Cannot open storage location cache without a runner storage client.")
-            store = self._storage[target].open_obstore(write=True)
+            location: str | UUID = parse_tbx_store_uri(target)[0] if isinstance(target, str) else target
+            store = self._storage[location].open_obstore(write=True)
         else:
             store = target
 
@@ -466,7 +470,7 @@ class _CacheRegistry:
         sync_views: dict[str, CacheView] = {}
         async_views: dict[str, AsyncCacheView] = {}
         for name, cfg in self._definitions.items():
-            job_root = _job_root_prefix(cfg.prefix, job_id, name)
+            job_root = _job_root_prefix(_target_prefix(cfg.target), job_id, name)
             sync_views[name] = CacheView(self, name, job_id, job_root)
             async_views[name] = AsyncCacheView(self, name, job_id, job_root)
         return MappingProxyType(sync_views), MappingProxyType(async_views)

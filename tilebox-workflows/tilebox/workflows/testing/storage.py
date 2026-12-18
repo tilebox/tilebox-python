@@ -6,8 +6,8 @@ from collections.abc import AsyncIterator, Iterator, Mapping
 from os import PathLike
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Self
-from uuid import UUID
+from typing import TYPE_CHECKING, Self, TypeVar
+from uuid import UUID, uuid5
 
 from tilebox.storage.client import AssetClient as AsyncAssetClient
 from tilebox.storage.client import AsyncLocationStorage
@@ -18,10 +18,32 @@ from tilebox.storage.objects import (
 )
 from tilebox.storage.sync import AssetClient as SyncAssetClient
 from tilebox.storage.sync import LocationStorage
+from tilebox.workflows.automations.storage_event import StorageEventTask
+from tilebox.workflows.task import Task
 
 if TYPE_CHECKING:
     from async_geotiff import GeoTIFF
     from obstore.store import ObjectStore, S3CredentialProvider
+
+_TaskT = TypeVar("_TaskT", bound=Task)
+_TEST_LOCATION_NAMESPACE = UUID("6f3e3b4a-9f1c-4d2e-8b5a-1c2d3e4f5a6b")
+
+
+def _synthetic_location_id(slug: str) -> UUID:
+    return uuid5(_TEST_LOCATION_NAMESPACE, slug)
+
+
+def _resolve_storage_event_task(task: _TaskT, storage: object = None) -> _TaskT:
+    if isinstance(task, StorageEventTask):
+        slug: str | None = getattr(task, "_storage_location_slug", None)
+        if slug is not None:
+            location_id = (
+                storage._backing.register_slug(slug)  # noqa: SLF001
+                if isinstance(storage, InMemoryStorage)
+                else _synthetic_location_id(slug)
+            )
+            return task._with_resolved_location(location_id)  # noqa: SLF001
+    return task
 
 
 def _validate_location_dirname(location: str | UUID) -> str:
@@ -54,43 +76,67 @@ class _StoreBacking:
         self._stores: dict[str | UUID, ObjectStore] = {}
         self._opened: list[tuple[str | UUID, bool | None]] = []
         self._opened_locations: set[str | UUID] = set()
+        self._id_to_slug: dict[UUID, str] = {}
         if stores is not None:
             for location, target in stores.items():
+                if isinstance(location, str):
+                    self._id_to_slug[_synthetic_location_id(location)] = location
                 self._stores[location] = _normalize_store(target)
+
+    def register_slug(self, slug: str) -> UUID:
+        location_id = _synthetic_location_id(slug)
+        with self._lock:
+            self._id_to_slug[location_id] = slug
+        return location_id
+
+    def _canonical_key_locked(self, location: str | UUID) -> str | UUID:
+        if isinstance(location, str):
+            self._id_to_slug[_synthetic_location_id(location)] = location
+            return location
+        return self._id_to_slug.get(location, location)
+
+    def slug_for(self, location: str | UUID) -> str:
+        if isinstance(location, str):
+            return location
+        with self._lock:
+            return self._id_to_slug.get(location, str(location))
 
     def open_obstore(self, slug: str | UUID, *, write: bool | None = None) -> ObjectStore:
         with self._lock:
-            self._opened.append((slug, write))
-            self._opened_locations.add(slug)
-            store = self._stores.get(slug)
+            canonical = self._canonical_key_locked(slug)
+            self._opened.append((canonical, write))
+            self._opened_locations.add(canonical)
+            store = self._stores.get(canonical)
             if store is None:
                 if self._root is not None:
                     from obstore.store import LocalStore  # noqa: PLC0415
 
-                    target_dir = self._root / _validate_location_dirname(slug)
+                    target_dir = self._root / _validate_location_dirname(canonical)
                     store = LocalStore(target_dir, mkdir=True, automatic_cleanup=True)
                 else:
                     from obstore.store import MemoryStore  # noqa: PLC0415
 
                     store = MemoryStore()
-                self._stores[slug] = store
+                self._stores[canonical] = store
             return store
 
     def open_read_obstore(self, slug: str | UUID) -> ObjectStore:
         """Reuse an already-opened store for ``slug`` without appending a redundant read open."""
         with self._lock:
-            if slug in self._opened_locations and (store := self._stores.get(slug)) is not None:
+            canonical = self._canonical_key_locked(slug)
+            if canonical in self._opened_locations and (store := self._stores.get(canonical)) is not None:
                 return store
         return self.open_obstore(slug, write=False)
 
     def peek_store(self, slug: str | UUID) -> ObjectStore | None:
         """Return an existing store without recording an open call or creating a new store/directory."""
         with self._lock:
-            store = self._stores.get(slug)
+            canonical = self._canonical_key_locked(slug)
+            store = self._stores.get(canonical)
             if store is not None:
                 return store
             if self._root is not None:
-                target_dir = self._root / _validate_location_dirname(slug)
+                target_dir = self._root / _validate_location_dirname(canonical)
                 if target_dir.is_dir():
                     from obstore.store import LocalStore  # noqa: PLC0415
 
@@ -135,10 +181,10 @@ class AsyncInMemoryStorage:
         return self._backing.open_read_obstore(location)
 
     def _cached_slug(self, location: UUID) -> str | None:
-        return str(location)
+        return self._backing.slug_for(location)
 
     async def _slug_for(self, location: str | UUID) -> str:
-        return str(location)
+        return self._backing.slug_for(location)
 
     def __getitem__(self, location: str | UUID) -> AsyncLocationStorage:
         return AsyncLocationStorage(self, location)
@@ -262,7 +308,7 @@ class InMemoryStorage:
         return self._backing.open_read_obstore(location)
 
     def _slug_for(self, location: str | UUID) -> str:
-        return str(location)
+        return self._backing.slug_for(location)
 
     def __getitem__(self, location: str | UUID) -> LocationStorage:
         return LocationStorage(self, location)
@@ -347,11 +393,12 @@ class InMemoryStorage:
             raise
         return True
 
-    def list_keys(self, location: str | UUID, prefix: str = "") -> list[str]:
-        """List object keys stored in ``location`` under ``prefix`` without mutating ``opened``."""
+    def list_keys(self, uri: str) -> list[str]:
+        """List object keys stored under ``uri`` (`tbx://<slug>[/<prefix>]`) without mutating ``opened``."""
         import obstore  # noqa: PLC0415
 
-        store = self._backing.peek_store(location)
+        slug, prefix = parse_tbx_store_uri(uri)
+        store = self._backing.peek_store(slug)
         if store is None:
             return []
         keys: list[str] = []
