@@ -32,10 +32,19 @@ __all__ = [
     "CachingStorageClient",
     "Client",
     "CopernicusStorageClient",
+    "LifecycleRule",
+    "LifecycleRuleDict",
+    "LifecycleRuleLike",
     "LocalFileSystemStorageClient",
+    "PresignedURL",
     "ResolvedAsset",
     "StorageClient",
     "StorageLocation",
+    "StorageLocationStats",
+    "StorageRegion",
+    "StorageRegionLike",
+    "StorageRegionLiteral",
+    "TileboxHostedBucketReference",
     "USGSLandsatStorageClient",
     "UmbraStorageClient",
     "download_objects",
@@ -58,7 +67,18 @@ if TYPE_CHECKING:
         parse_tbx_uri,
         tbx_uri,
     )
-    from tilebox.storage.data import StorageLocation
+    from tilebox.storage.data import (
+        LifecycleRule,
+        LifecycleRuleDict,
+        LifecycleRuleLike,
+        PresignedURL,
+        StorageLocation,
+        StorageLocationStats,
+        StorageRegion,
+        StorageRegionLike,
+        StorageRegionLiteral,
+        TileboxHostedBucketReference,
+    )
 
     ObjectStore: TypeAlias = S3Store | LocalStore | GCSStore
 
@@ -77,10 +97,21 @@ def __getattr__(name: str) -> Any:
             from tilebox.storage import client  # noqa: PLC0415
 
             value = getattr(client, name)
-        case "StorageLocation":
-            from tilebox.storage.data import StorageLocation  # noqa: PLC0415
+        case (
+            "LifecycleRule"
+            | "LifecycleRuleDict"
+            | "LifecycleRuleLike"
+            | "PresignedURL"
+            | "StorageLocation"
+            | "StorageLocationStats"
+            | "StorageRegion"
+            | "StorageRegionLike"
+            | "StorageRegionLiteral"
+            | "TileboxHostedBucketReference"
+        ):
+            from tilebox.storage import data  # noqa: PLC0415
 
-            value = StorageLocation
+            value = getattr(data, name)
         case "S3Store":
             from obstore.store import S3Store  # noqa: PLC0415
 

@@ -70,6 +70,7 @@ _T = TypeVar("_T")
 _V = TypeVar("_V")
 
 _DEFAULT_CACHE_NAME = "default"
+_DEFAULT_HOSTED_CACHE = "tbx://default/cache"
 _CACHE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _NIL_UUID = UUID(int=0)
 
@@ -81,6 +82,7 @@ _MAX_CACHED_RAW_STORES = 128
 _MAX_MEMORY_JOBS = 32
 
 _MISSING: Any = object()
+_UNSET: Any = object()
 
 
 class CacheCodec(Protocol):

@@ -27,6 +27,7 @@ from tilebox.datasets.v1.datasets_connect import DatasetServiceClient, DatasetSe
 from tilebox.datasets.v1.datasets_pb import ListDatasetsRequest, ListDatasetsResponse
 from tilebox.errors import (
     AuthenticationError,
+    InvalidRequestError,
     NetworkError,
     RequestCanceledError,
     SubscriptionLimitExceededError,
@@ -224,6 +225,7 @@ def test_consumer_errors_propagate_without_deadlock() -> None:
         (IdempotencyLevel.UNKNOWN, Code.UNAVAILABLE, 60_000, 5, NetworkError),
         (IdempotencyLevel.UNKNOWN, Code.RESOURCE_EXHAUSTED, 60_000, 5, SubscriptionLimitExceededError),
         (IdempotencyLevel.UNKNOWN, Code.UNAUTHENTICATED, 60_000, 1, AuthenticationError),
+        (IdempotencyLevel.UNKNOWN, Code.FAILED_PRECONDITION, 60_000, 1, InvalidRequestError),
         (IdempotencyLevel.UNKNOWN, Code.CANCELED, 60_000, 1, RequestCanceledError),
         (IdempotencyLevel.NO_SIDE_EFFECTS, Code.UNAVAILABLE, 60_000, 5, NetworkError),
         (IdempotencyLevel.IDEMPOTENT, Code.UNAVAILABLE, 1, 1, NetworkError),

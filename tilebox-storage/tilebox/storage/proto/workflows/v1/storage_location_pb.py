@@ -33,7 +33,55 @@ if TYPE_CHECKING:
     _overload = overload
     _property = property
 
-_StorageLocationFields: TypeAlias = Literal["id", "slug", "location", "type", "name", "reference"]
+_StorageLocationStatsFields: TypeAlias = Literal["size_bytes", "object_count", "synced_at"]
+
+class StorageLocationStats(Message[_StorageLocationStatsFields]):
+    """
+    StorageLocationStats contains periodically synced usage statistics for a storage location.
+
+    ```proto
+    message workflows.v1.StorageLocationStats
+    ```
+
+    Attributes:
+        size_bytes:
+            Total stored size in bytes.
+
+            ```proto
+            int64 size_bytes = 1;
+            ```
+        object_count:
+            Total number of stored objects.
+
+            ```proto
+            int64 object_count = 2;
+            ```
+        synced_at:
+            Time when these statistics were last synced from the storage provider.
+
+            ```proto
+            optional google.protobuf.Timestamp synced_at = 3;
+            ```
+    """
+
+    __slots__ = ("size_bytes", "object_count", "synced_at")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            size_bytes: int = 0,
+            object_count: int = 0,
+            synced_at: Timestamp | None = None,
+        ) -> None:
+            pass
+
+        size_bytes: int
+        object_count: int
+        synced_at: Timestamp | None
+
+_StorageLocationFields: TypeAlias = Literal["id", "slug", "location", "type", "name", "reference", "stats"]
 
 class StorageLocation(Message[_StorageLocationFields]):
     """
@@ -80,10 +128,16 @@ class StorageLocation(Message[_StorageLocationFields]):
             ```proto
             optional workflows.v1.StorageLocationReference reference = 6;
             ```
+        stats:
+            Periodically synced usage statistics, populated for Tilebox-hosted buckets after the first sync.
+
+            ```proto
+            optional workflows.v1.StorageLocationStats stats = 7;
+            ```
     """
 
     if not TYPE_CHECKING:
-        __slots__ = ("id", "slug", "location", "type", "name", "reference")
+        __slots__ = ("id", "slug", "location", "type", "name", "reference", "stats")
 
     if TYPE_CHECKING:
 
@@ -95,6 +149,7 @@ class StorageLocation(Message[_StorageLocationFields]):
             slug: str = "",
             name: str = "",
             reference: StorageLocationReference | None = None,
+            stats: StorageLocationStats | None = None,
         ) -> None: ...
         @_overload
         @_deprecated("deprecated fields passed to init", category=None)
@@ -107,6 +162,7 @@ class StorageLocation(Message[_StorageLocationFields]):
             type: StorageType | None = None,
             name: str = "",
             reference: StorageLocationReference | None = None,
+            stats: StorageLocationStats | None = None,
         ) -> None: ...
         def __init__(
             self,
@@ -117,6 +173,7 @@ class StorageLocation(Message[_StorageLocationFields]):
             type: StorageType | None = None,
             name: str = "",
             reference: StorageLocationReference | None = None,
+            stats: StorageLocationStats | None = None,
         ) -> None:
             pass
 
@@ -136,8 +193,9 @@ class StorageLocation(Message[_StorageLocationFields]):
         def type(self, value: StorageType) -> None: ...
         name: str
         reference: StorageLocationReference | None
+        stats: StorageLocationStats | None
 
-_StorageLocationReferenceFields: TypeAlias = Literal["aws_s3_bucket", "gcs_bucket", "azure_blob", "local", "type", "s3_compatible_bucket", "r2_bucket", "tigris_bucket", "default_prefix"]
+_StorageLocationReferenceFields: TypeAlias = Literal["aws_s3_bucket", "gcs_bucket", "azure_blob", "local", "type", "s3_compatible_bucket", "r2_bucket", "tigris_bucket", "default_prefix", "tilebox_hosted_bucket"]
 
 class StorageLocationReference(Message[_StorageLocationReferenceFields]):
     """
@@ -189,9 +247,13 @@ class StorageLocationReference(Message[_StorageLocationReferenceFields]):
             ```proto
             optional string default_prefix = 9;
             ```
+        tilebox_hosted_bucket:
+            ```proto
+            optional workflows.v1.TileboxHostedBucketReference tilebox_hosted_bucket = 10;
+            ```
     """
 
-    __slots__ = ("aws_s3_bucket", "gcs_bucket", "azure_blob", "local", "type", "s3_compatible_bucket", "r2_bucket", "tigris_bucket", "default_prefix")
+    __slots__ = ("aws_s3_bucket", "gcs_bucket", "azure_blob", "local", "type", "s3_compatible_bucket", "r2_bucket", "tigris_bucket", "default_prefix", "tilebox_hosted_bucket")
 
     if TYPE_CHECKING:
 
@@ -207,6 +269,7 @@ class StorageLocationReference(Message[_StorageLocationReferenceFields]):
             r2_bucket: R2BucketReference | None = None,
             tigris_bucket: TigrisBucketReference | None = None,
             default_prefix: str | None = None,
+            tilebox_hosted_bucket: TileboxHostedBucketReference | None = None,
         ) -> None:
             pass
 
@@ -219,6 +282,7 @@ class StorageLocationReference(Message[_StorageLocationReferenceFields]):
         r2_bucket: R2BucketReference | None
         tigris_bucket: TigrisBucketReference | None
         default_prefix: str
+        tilebox_hosted_bucket: TileboxHostedBucketReference | None
 
 _S3CompatibleBucketReferenceFields: TypeAlias = Literal["bucket", "endpoint", "region", "force_path_style", "access"]
 
@@ -357,6 +421,129 @@ class TigrisBucketReference(Message[_TigrisBucketReferenceFields]):
 
         bucket: str
         access: TigrisStorageAccess | None
+
+_TileboxHostedLifecycleRuleFields: TypeAlias = Literal["prefix", "expiration_days"]
+
+class TileboxHostedLifecycleRule(Message[_TileboxHostedLifecycleRuleFields]):
+    """
+    TileboxHostedLifecycleRule automatically deletes matching objects after a retention period.
+
+    ```proto
+    message workflows.v1.TileboxHostedLifecycleRule
+    ```
+
+    Attributes:
+        prefix:
+            Literal key prefix to match (for example "cache/" or "tmp/"). Empty matches all objects in the bucket.
+
+            ```proto
+            string prefix = 1;
+            ```
+        expiration_days:
+            Permanently delete matching objects this many days after creation (executed at midnight UTC).
+
+            ```proto
+            int32 expiration_days = 2;
+            ```
+    """
+
+    __slots__ = ("prefix", "expiration_days")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            prefix: str = "",
+            expiration_days: int = 0,
+        ) -> None:
+            pass
+
+        prefix: str
+        expiration_days: int
+
+_TileboxHostedLifecycleRulesFields: TypeAlias = Literal["rules"]
+
+class TileboxHostedLifecycleRules(Message[_TileboxHostedLifecycleRulesFields]):
+    """
+    TileboxHostedLifecycleRules configures automatic object expiration for a Tilebox-hosted bucket.
+
+    ```proto
+    message workflows.v1.TileboxHostedLifecycleRules
+    ```
+
+    Attributes:
+        rules:
+            Up to 10 expiration rules with distinct literal prefixes. An empty list disables automatic expiration.
+
+            ```proto
+            repeated workflows.v1.TileboxHostedLifecycleRule rules = 1;
+            ```
+    """
+
+    __slots__ = ("rules",)
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            rules: list[TileboxHostedLifecycleRule] | None = None,
+        ) -> None:
+            pass
+
+        rules: list[TileboxHostedLifecycleRule]
+
+_TileboxHostedBucketReferenceFields: TypeAlias = Literal["bucket", "region", "lifecycle_rules"]
+
+class TileboxHostedBucketReference(Message[_TileboxHostedBucketReferenceFields]):
+    """
+    TileboxHostedBucketReference identifies a Tilebox-hosted object storage bucket.
+    Tilebox provisions the bucket and manages credentials and notifications automatically.
+
+    ```proto
+    message workflows.v1.TileboxHostedBucketReference
+    ```
+
+    Attributes:
+        bucket:
+            Server-assigned bucket name. Omit on create; immutable once provisioned and ignored if echoed on update.
+
+            ```proto
+            string bucket = 1;
+            ```
+        region:
+            Geographic region where object data is stored. Omit (UNSPECIFIED) on create to use the default region (EU_CENTRAL).
+            Cannot change after creation; omit or repeat unchanged on update.
+
+            ```proto
+            workflows.v1.TileboxHostedStorageRegion region = 2;
+            ```
+        lifecycle_rules:
+            Automatic object expiration rules. Omit on create for no rules (the default bucket uses built-in rules).
+            Omit on update to keep the saved rules; send an empty rules list to clear all rules.
+
+            ```proto
+            optional workflows.v1.TileboxHostedLifecycleRules lifecycle_rules = 3;
+            ```
+    """
+
+    __slots__ = ("bucket", "region", "lifecycle_rules")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            bucket: str = "",
+            region: TileboxHostedStorageRegion | None = None,
+            lifecycle_rules: TileboxHostedLifecycleRules | None = None,
+        ) -> None:
+            pass
+
+        bucket: str
+        region: TileboxHostedStorageRegion
+        lifecycle_rules: TileboxHostedLifecycleRules | None
 
 _AWSS3BucketReferenceFields: TypeAlias = Literal["bucket", "region", "access", "requester_pays"]
 
@@ -618,7 +805,7 @@ _CreateStorageLocationRequestFields: TypeAlias = Literal["name", "reference", "s
 
 class CreateStorageLocationRequest(Message[_CreateStorageLocationRequestFields]):
     """
-    CreateStorageLocationRequest registers an existing bucket, container, or directory.
+    CreateStorageLocationRequest registers an existing bucket, container, or directory, or provisions a Tilebox-hosted bucket.
     Supply complete credentials when selecting a credential-backed access method.
 
     ```proto
@@ -635,7 +822,8 @@ class CreateStorageLocationRequest(Message[_CreateStorageLocationRequestFields])
             optional workflows.v1.StorageLocationReference reference = 2;
             ```
         slug:
-            Defaults to a slug derived from the name. If the slug is taken, the server appends a random suffix.
+            Defaults to a slug derived from the name. If the slug is taken (or "default"), the server appends a random suffix.
+            The slug "default" is reserved for the organization's automatic default Tilebox-hosted bucket.
             Use the slug returned by CreateStorageLocation. It cannot change after creation.
 
             ```proto
@@ -785,7 +973,7 @@ class TestStorageAccessRequest(Message[_TestStorageAccessRequestFields]):
         create_request: CreateStorageLocationRequest | None
         verify_write: bool
 
-_TestStorageAccessResponseFields: TypeAlias = Literal["list", "read", "write", "delete"]
+_TestStorageAccessResponseFields: TypeAlias = Literal["list", "read", "write", "delete", "cors"]
 
 class TestStorageAccessResponse(Message[_TestStorageAccessResponseFields]):
     """
@@ -813,9 +1001,15 @@ class TestStorageAccessResponse(Message[_TestStorageAccessResponseFields]):
             ```proto
             optional bool delete = 4;
             ```
+        cors:
+            Whether the bucket's CORS policy permits browser GET and Range reads from the Tilebox Console.
+
+            ```proto
+            optional bool cors = 5;
+            ```
     """
 
-    __slots__ = ("list", "read", "write", "delete")
+    __slots__ = ("list", "read", "write", "delete", "cors")
 
     if TYPE_CHECKING:
 
@@ -826,6 +1020,7 @@ class TestStorageAccessResponse(Message[_TestStorageAccessResponseFields]):
             read: bool | None = None,
             write: bool | None = None,
             delete: bool | None = None,
+            cors: bool | None = None,
         ) -> None:
             pass
 
@@ -833,6 +1028,7 @@ class TestStorageAccessResponse(Message[_TestStorageAccessResponseFields]):
         read: bool
         write: bool
         delete: bool
+        cors: bool
 
 _ListStorageObjectsRequestFields: TypeAlias = Literal["slug", "prefix", "delimiter", "page_size", "page_token"]
 
@@ -992,6 +1188,370 @@ class ListStorageObjectsResponse(Message[_ListStorageObjectsResponseFields]):
         common_prefixes: list[str]
         next_page_token: str
 
+_CreateStorageObjectURLRequestFields: TypeAlias = Literal["id", "slug", "object_key", "download"]
+
+class CreateStorageObjectURLRequest(Message[_CreateStorageObjectURLRequestFields]):
+    """
+    CreateStorageObjectURLRequest requests a short-lived read-only HTTPS GET URL for one object.
+
+    ```proto
+    message workflows.v1.CreateStorageObjectURLRequest
+    ```
+
+    Attributes:
+        id:
+            The ID of the storage location. Useful for storage event triggered jobs, which store the location ID.
+
+            ```proto
+            optional tilebox.v1.ID id = 1;
+            ```
+        slug:
+            The slug of the storage location.
+
+            ```proto
+            optional string slug = 2;
+            ```
+        object_key:
+            Bucket-relative object key without empty, "." or ".." path components.
+
+            ```proto
+            string object_key = 3;
+            ```
+        download:
+            Request Content-Disposition: attachment when supported by the provider so browsers download the object.
+
+            ```proto
+            bool download = 4;
+            ```
+    """
+
+    __slots__ = ("id", "slug", "object_key", "download")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            id: ID | None = None,
+            slug: str | None = None,
+            object_key: str = "",
+            download: bool = False,
+        ) -> None:
+            pass
+
+        id: ID | None
+        slug: str
+        object_key: str
+        download: bool
+
+_CreateStorageObjectURLResponseFields: TypeAlias = Literal["url", "expires_at"]
+
+class CreateStorageObjectURLResponse(Message[_CreateStorageObjectURLResponseFields]):
+    """
+    CreateStorageObjectURLResponse contains a read-only HTTPS GET URL for one object.
+
+    ```proto
+    message workflows.v1.CreateStorageObjectURLResponse
+    ```
+
+    Attributes:
+        url:
+            HTTPS GET URL for reading the object directly from the storage provider.
+
+            ```proto
+            string url = 1;
+            ```
+        expires_at:
+            Expiration time of a signed URL. Absent for unsigned anonymous URLs.
+
+            ```proto
+            optional google.protobuf.Timestamp expires_at = 2;
+            ```
+    """
+
+    __slots__ = ("url", "expires_at")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            url: str = "",
+            expires_at: Timestamp | None = None,
+        ) -> None:
+            pass
+
+        url: str
+        expires_at: Timestamp | None
+
+_StorageUploadObjectFields: TypeAlias = Literal["object_key", "content_length", "content_type"]
+
+class StorageUploadObject(Message[_StorageUploadObjectFields]):
+    """
+    StorageUploadObject describes one object to upload via a presigned HTTPS PUT URL.
+
+    ```proto
+    message workflows.v1.StorageUploadObject
+    ```
+
+    Attributes:
+        object_key:
+            Bucket-relative object key without empty, "." or ".." path components.
+
+            ```proto
+            string object_key = 1;
+            ```
+        content_length:
+            Exact byte size of the object to upload (0 to 5 GiB, the single-PUT provider limit). Required; zero is valid for empty objects.
+
+            ```proto
+            optional int64 content_length = 2;
+            ```
+        content_type:
+            Optional MIME content type to sign into the upload request (for example "image/tiff" or "application/json").
+
+            ```proto
+            string content_type = 3;
+            ```
+    """
+
+    __slots__ = ("object_key", "content_length", "content_type")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            object_key: str = "",
+            content_length: int | None = None,
+            content_type: str = "",
+        ) -> None:
+            pass
+
+        object_key: str
+        content_length: int
+        content_type: str
+
+_CreateStorageUploadURLsRequestFields: TypeAlias = Literal["slug", "objects"]
+
+class CreateStorageUploadURLsRequest(Message[_CreateStorageUploadURLsRequestFields]):
+    """
+    CreateStorageUploadURLsRequest requests short-lived HTTPS PUT upload URLs for a batch of objects.
+
+    ```proto
+    message workflows.v1.CreateStorageUploadURLsRequest
+    ```
+
+    Attributes:
+        slug:
+            ```proto
+            string slug = 1;
+            ```
+        objects:
+            Objects to upload (1 to 200 per call).
+
+            ```proto
+            repeated workflows.v1.StorageUploadObject objects = 2;
+            ```
+    """
+
+    __slots__ = ("slug", "objects")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            slug: str = "",
+            objects: list[StorageUploadObject] | None = None,
+        ) -> None:
+            pass
+
+        slug: str
+        objects: list[StorageUploadObject]
+
+_StorageUploadURLFields: TypeAlias = Literal["object_key", "url", "expires_at", "headers"]
+
+class StorageUploadURL(Message[_StorageUploadURLFields]):
+    """
+    StorageUploadURL contains one presigned HTTPS PUT target and the headers the client must send.
+
+    ```proto
+    message workflows.v1.StorageUploadURL
+    ```
+
+    Attributes:
+        object_key:
+            ```proto
+            string object_key = 1;
+            ```
+        url:
+            Presigned HTTPS PUT URL for uploading the object directly to the storage provider.
+            The uploaded request body size must match the requested content_length.
+
+            ```proto
+            string url = 2;
+            ```
+        expires_at:
+            Expiration time of the upload URL.
+
+            ```proto
+            optional google.protobuf.Timestamp expires_at = 3;
+            ```
+        headers:
+            Required HTTP headers to send with the PUT request (for example Content-Type,
+            x-ms-blob-type on Azure, or x-amz-request-payer on AWS Requester Pays buckets).
+
+            ```proto
+            map<string, string> headers = 4;
+            ```
+    """
+
+    __slots__ = ("object_key", "url", "expires_at", "headers")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            object_key: str = "",
+            url: str = "",
+            expires_at: Timestamp | None = None,
+            headers: dict[str, str] | None = None,
+        ) -> None:
+            pass
+
+        object_key: str
+        url: str
+        expires_at: Timestamp | None
+        headers: dict[str, str]
+
+_CreateStorageUploadURLsResponseFields: TypeAlias = Literal["uploads"]
+
+class CreateStorageUploadURLsResponse(Message[_CreateStorageUploadURLsResponseFields]):
+    """
+    CreateStorageUploadURLsResponse contains the presigned upload URLs matching the requested objects in order.
+
+    ```proto
+    message workflows.v1.CreateStorageUploadURLsResponse
+    ```
+
+    Attributes:
+        uploads:
+            ```proto
+            repeated workflows.v1.StorageUploadURL uploads = 1;
+            ```
+    """
+
+    __slots__ = ("uploads",)
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            uploads: list[StorageUploadURL] | None = None,
+        ) -> None:
+            pass
+
+        uploads: list[StorageUploadURL]
+
+_DeleteStorageObjectsRequestFields: TypeAlias = Literal["slug", "object_keys", "prefix", "max_objects"]
+
+class DeleteStorageObjectsRequest(Message[_DeleteStorageObjectsRequestFields]):
+    """
+    DeleteStorageObjectsRequest deletes objects by explicit keys or by folder prefix.
+
+    ```proto
+    message workflows.v1.DeleteStorageObjectsRequest
+    ```
+
+    Attributes:
+        slug:
+            ```proto
+            string slug = 1;
+            ```
+        object_keys:
+            Exact bucket-relative object keys to delete (1 to 1000 unique keys per call).
+
+            ```proto
+            repeated string object_keys = 2;
+            ```
+        prefix:
+            Non-empty folder prefix ending in "/" to delete objects under (for example "jobs/20261216/").
+            Empty prefix is rejected to prevent accidental whole-bucket deletion.
+
+            ```proto
+            optional string prefix = 3;
+            ```
+        max_objects:
+            Maximum number of objects to delete in one prefix-delete call. Zero defaults to 1000; maximum is 10000.
+            Ignored when deleting explicit object_keys.
+
+            ```proto
+            int32 max_objects = 4;
+            ```
+    """
+
+    __slots__ = ("slug", "object_keys", "prefix", "max_objects")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            slug: str = "",
+            object_keys: list[str] | None = None,
+            prefix: str | None = None,
+            max_objects: int = 0,
+        ) -> None:
+            pass
+
+        slug: str
+        object_keys: list[str]
+        prefix: str
+        max_objects: int
+
+_DeleteStorageObjectsResponseFields: TypeAlias = Literal["deleted_count", "has_more"]
+
+class DeleteStorageObjectsResponse(Message[_DeleteStorageObjectsResponseFields]):
+    """
+    DeleteStorageObjectsResponse reports how many objects were deleted in one call.
+
+    ```proto
+    message workflows.v1.DeleteStorageObjectsResponse
+    ```
+
+    Attributes:
+        deleted_count:
+            Number of objects deleted by this request.
+
+            ```proto
+            int64 deleted_count = 1;
+            ```
+        has_more:
+            True when more objects still match prefix; repeat the request to continue deleting.
+
+            ```proto
+            bool has_more = 2;
+            ```
+    """
+
+    __slots__ = ("deleted_count", "has_more")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            deleted_count: int = 0,
+            has_more: bool = False,
+        ) -> None:
+            pass
+
+        deleted_count: int
+        has_more: bool
+
 _UpdateStorageLocationRequestFields: TypeAlias = Literal["slug", "name", "reference"]
 
 class UpdateStorageLocationRequest(Message[_UpdateStorageLocationRequestFields]):
@@ -1014,6 +1574,8 @@ class UpdateStorageLocationRequest(Message[_UpdateStorageLocationRequestFields])
         reference:
             Supply the complete reference with unchanged resource coordinates to replace access settings.
             Omit default_prefix to keep the saved folder, or send an empty string to clear it.
+            For Tilebox-hosted buckets, only lifecycle_rules and default_prefix can be changed; region cannot
+            change after creation (omit or repeat unchanged), and OUTPUT_ONLY fields (bucket) are ignored.
             Omitted credentials are retained within the same method; other omitted settings use their defaults.
             Switching methods requires complete credentials.
             Omitting access removes saved credentials. Issued credentials may remain valid.
@@ -1206,6 +1768,7 @@ class StorageSubscription(Message[_StorageSubscriptionFields]):
         endpoint:
             Notification delivery URL: HTTPS for the hosted API, HTTP for standalone on-orbit.
             With a Unix-socket listener, on-orbit returns a relative path to use over that socket.
+            Empty for STORAGE_SUBSCRIPTION_TYPE_TILEBOX_HOSTED, where Tilebox manages delivery automatically.
 
             ```proto
             string endpoint = 4;
@@ -1262,6 +1825,7 @@ class CreateStorageSubscriptionRequest(Message[_CreateStorageSubscriptionRequest
     CreateStorageSubscriptionRequest registers notification delivery for a storage location. It enables the
     Tilebox webhook endpoint to receive object notifications from the provider. Infrastructure on the provider side
     must then be configured to send notifications to the returned endpoint.
+    STORAGE_SUBSCRIPTION_TYPE_TILEBOX_HOSTED is managed automatically with its bucket and cannot be created here.
 
     ```proto
     message workflows.v1.CreateStorageSubscriptionRequest
@@ -1707,6 +2271,12 @@ class StorageType(Enum):
             ```proto
             STORAGE_TYPE_S3_COMPATIBLE = 7
             ```
+        TILEBOX_HOSTED:
+            Tilebox-hosted object storage bucket
+
+            ```proto
+            STORAGE_TYPE_TILEBOX_HOSTED = 8
+            ```
     """
 
     UNSPECIFIED = 0
@@ -1717,6 +2287,61 @@ class StorageType(Enum):
     CLOUDFLARE_R2 = 5
     TIGRIS = 6
     S3_COMPATIBLE = 7
+    TILEBOX_HOSTED = 8
+
+class TileboxHostedStorageRegion(Enum):
+    """
+    TileboxHostedStorageRegion identifies the geographic region where a Tilebox-hosted bucket stores object data.
+
+    ```proto
+    enum workflows.v1.TileboxHostedStorageRegion
+    ```
+
+    Attributes:
+        UNSPECIFIED:
+            Server selects the default region (EU_CENTRAL).
+
+            ```proto
+            TILEBOX_HOSTED_STORAGE_REGION_UNSPECIFIED = 0
+            ```
+        EU_CENTRAL:
+            Europe (Frankfurt)
+
+            ```proto
+            TILEBOX_HOSTED_STORAGE_REGION_EU_CENTRAL = 1
+            ```
+        US_EAST:
+            US East (Virginia)
+
+            ```proto
+            TILEBOX_HOSTED_STORAGE_REGION_US_EAST = 2
+            ```
+        US_WEST:
+            US West (San Jose)
+
+            ```proto
+            TILEBOX_HOSTED_STORAGE_REGION_US_WEST = 3
+            ```
+        AP_SOUTHEAST:
+            Asia Pacific (Singapore)
+
+            ```proto
+            TILEBOX_HOSTED_STORAGE_REGION_AP_SOUTHEAST = 4
+            ```
+        AP_NORTHEAST:
+            Asia Pacific (Tokyo)
+
+            ```proto
+            TILEBOX_HOSTED_STORAGE_REGION_AP_NORTHEAST = 5
+            ```
+    """
+
+    UNSPECIFIED = 0
+    EU_CENTRAL = 1
+    US_EAST = 2
+    US_WEST = 3
+    AP_SOUTHEAST = 4
+    AP_NORTHEAST = 5
 
 class StorageSubscriptionType(Enum):
     """
@@ -1761,6 +2386,13 @@ class StorageSubscriptionType(Enum):
             ```proto
             STORAGE_SUBSCRIPTION_TYPE_TILEBOX_CLI = 4
             ```
+        TILEBOX_HOSTED:
+            Automatic notification delivery managed by Tilebox for Tilebox-hosted storage locations.
+            Created and maintained with the bucket; no provider configuration is required.
+
+            ```proto
+            STORAGE_SUBSCRIPTION_TYPE_TILEBOX_HOSTED = 5
+            ```
     """
 
     UNSPECIFIED = 0
@@ -1768,6 +2400,7 @@ class StorageSubscriptionType(Enum):
     GOOGLE_PUBSUB = 2
     AZURE_EVENT_GRID = 3
     TILEBOX_CLI = 4
+    TILEBOX_HOSTED = 5
 
 class StorageEventType(Enum):
     """
@@ -1793,7 +2426,7 @@ class StorageEventType(Enum):
 
 
 _DESC = file_desc(
-    b'\n#workflows/v1/storage_location.proto\x12\x0cworkflows.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x13tilebox/v1/id.proto\x1a\x16tilebox/v1/query.proto\x1a!workflows/v1/storage_access.proto"\xf2\x01\n\x0fStorageLocation\x12\x1e\n\x02id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x02id\x12\x12\n\x04slug\x18\x02 \x01(\tR\x04slug\x12\x1e\n\x08location\x18\x03 \x01(\tR\x08locationB\x02\x18\x01\x121\n\x04type\x18\x04 \x01(\x0e2\x19.workflows.v1.StorageTypeR\x04typeB\x02\x18\x01\x12\x12\n\x04name\x18\x05 \x01(\tR\x04name\x12D\n\treference\x18\x06 \x01(\x0b2&.workflows.v1.StorageLocationReferenceR\treference"\xda\x04\n\x18StorageLocationReference\x12F\n\raws_s3_bucket\x18\x01 \x01(\x0b2".workflows.v1.AWSS3BucketReferenceR\x0bawsS3Bucket\x12?\n\ngcs_bucket\x18\x02 \x01(\x0b2 .workflows.v1.GCSBucketReferenceR\tgcsBucket\x12?\n\nazure_blob\x18\x03 \x01(\x0b2 .workflows.v1.AzureBlobReferenceR\tazureBlob\x122\n\x05local\x18\x04 \x01(\x0b2\x1c.workflows.v1.LocalReferenceR\x05local\x12-\n\x04type\x18\x05 \x01(\x0e2\x19.workflows.v1.StorageTypeR\x04type\x12[\n\x14s3_compatible_bucket\x18\x06 \x01(\x0b2).workflows.v1.S3CompatibleBucketReferenceR\x12s3CompatibleBucket\x12<\n\tr2_bucket\x18\x07 \x01(\x0b2\x1f.workflows.v1.R2BucketReferenceR\x08r2Bucket\x12H\n\rtigris_bucket\x18\x08 \x01(\x0b2#.workflows.v1.TigrisBucketReferenceR\x0ctigrisBucket\x12,\n\x0edefault_prefix\x18\t \x01(\tR\rdefaultPrefixB\x05\xaa\x01\x02\x08\x01"\xd4\x01\n\x1bS3CompatibleBucketReference\x12\x16\n\x06bucket\x18\x01 \x01(\tR\x06bucket\x12\x1a\n\x08endpoint\x18\x02 \x01(\tR\x08endpoint\x12\x16\n\x06region\x18\x03 \x01(\tR\x06region\x12(\n\x10force_path_style\x18\x04 \x01(\x08R\x0eforcePathStyle\x12?\n\x06access\x18\x05 \x01(\x0b2\'.workflows.v1.S3CompatibleStorageAccessR\x06access"~\n\x11R2BucketReference\x12\x16\n\x06bucket\x18\x01 \x01(\tR\x06bucket\x12\x1a\n\x08endpoint\x18\x02 \x01(\tR\x08endpoint\x125\n\x06access\x18\x03 \x01(\x0b2\x1d.workflows.v1.R2StorageAccessR\x06access"j\n\x15TigrisBucketReference\x12\x16\n\x06bucket\x18\x01 \x01(\tR\x06bucket\x129\n\x06access\x18\x02 \x01(\x0b2!.workflows.v1.TigrisStorageAccessR\x06access"\xa7\x01\n\x14AWSS3BucketReference\x12\x16\n\x06bucket\x18\x01 \x01(\tR\x06bucket\x12\x16\n\x06region\x18\x02 \x01(\tR\x06region\x128\n\x06access\x18\x03 \x01(\x0b2 .workflows.v1.AWSS3StorageAccessR\x06access\x12%\n\x0erequester_pays\x18\x04 \x01(\x08R\rrequesterPays"\x9f\x01\n\x12GCSBucketReference\x12\x16\n\x06bucket\x18\x01 \x01(\tR\x06bucket\x12\x1d\n\nproject_id\x18\x02 \x01(\tR\tprojectId\x12\x1a\n\x08location\x18\x03 \x01(\tR\x08location\x126\n\x06access\x18\x04 \x01(\x0b2\x1e.workflows.v1.GCSStorageAccessR\x06access"\xc7\x01\n\x12AzureBlobReference\x12=\n\x1bstorage_account_resource_id\x18\x01 \x01(\tR\x18storageAccountResourceId\x12\x1c\n\tcontainer\x18\x02 \x01(\tR\tcontainer\x12\x16\n\x06region\x18\x03 \x01(\tR\x06region\x12<\n\x06access\x18\x04 \x01(\x0b2$.workflows.v1.AzureBlobStorageAccessR\x06access"$\n\x0eLocalReference\x12\x12\n\x04path\x18\x01 \x01(\tR\x04path"\x8d\x01\n\x0cTriggeredJob\x12%\n\x06job_id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x05jobId\x123\n\rautomation_id\x18\x02 \x01(\x0b2\x0e.tilebox.v1.IDR\x0cautomationId\x12!\n\x0cglob_pattern\x18\x03 \x01(\tR\x0bglobPattern"R\n\rTriggeredJobs\x12A\n\x0etriggered_jobs\x18\x01 \x03(\x0b2\x1a.workflows.v1.TriggeredJobR\rtriggeredJobs"\x93\x01\n\x1cCreateStorageLocationRequest\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12D\n\treference\x18\x02 \x01(\x0b2&.workflows.v1.StorageLocationReferenceR\treference\x12\x19\n\x04slug\x18\x03 \x01(\tR\x04slugB\x05\xaa\x01\x02\x08\x01"V\n\x19GetStorageLocationRequest\x12\x1e\n\x02id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x02id\x12\x19\n\x04slug\x18\x02 \x01(\tR\x04slugB\x05\xaa\x01\x02\x08\x01"2\n\x1cDeleteStorageLocationRequest\x12\x12\n\x04slug\x18\x01 \x01(\tR\x04slug"\xd1\x01\n\x18TestStorageAccessRequest\x12\x19\n\x04slug\x18\x01 \x01(\tR\x04slugB\x05\xaa\x01\x02\x08\x01\x12$\n\nobject_key\x18\x02 \x01(\tR\tobjectKeyB\x05\xaa\x01\x02\x08\x01\x12Q\n\x0ecreate_request\x18\x03 \x01(\x0b2*.workflows.v1.CreateStorageLocationRequestR\rcreateRequest\x12!\n\x0cverify_write\x18\x04 \x01(\x08R\x0bverifyWrite"\x8d\x01\n\x19TestStorageAccessResponse\x12\x19\n\x04list\x18\x01 \x01(\x08R\x04listB\x05\xaa\x01\x02\x08\x01\x12\x19\n\x04read\x18\x02 \x01(\x08R\x04readB\x05\xaa\x01\x02\x08\x01\x12\x1b\n\x05write\x18\x03 \x01(\x08R\x05writeB\x05\xaa\x01\x02\x08\x01\x12\x1d\n\x06delete\x18\x04 \x01(\x08R\x06deleteB\x05\xaa\x01\x02\x08\x01"\xa1\x01\n\x19ListStorageObjectsRequest\x12\x12\n\x04slug\x18\x01 \x01(\tR\x04slug\x12\x16\n\x06prefix\x18\x02 \x01(\tR\x06prefix\x12\x1c\n\tdelimiter\x18\x03 \x01(\tR\tdelimiter\x12\x1b\n\tpage_size\x18\x04 \x01(\x05R\x08pageSize\x12\x1d\n\npage_token\x18\x05 \x01(\tR\tpageToken"v\n\rStorageObject\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x12\n\x04size\x18\x02 \x01(\x03R\x04size\x12?\n\rlast_modified\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\x0clastModified"\xa4\x01\n\x1aListStorageObjectsResponse\x125\n\x07objects\x18\x01 \x03(\x0b2\x1b.workflows.v1.StorageObjectR\x07objects\x12\'\n\x0fcommon_prefixes\x18\x02 \x03(\tR\x0ecommonPrefixes\x12&\n\x0fnext_page_token\x18\x03 \x01(\tR\rnextPageToken"\x93\x01\n\x1cUpdateStorageLocationRequest\x12\x12\n\x04slug\x18\x01 \x01(\tR\x04slug\x12\x19\n\x04name\x18\x02 \x01(\tR\x04nameB\x05\xaa\x01\x02\x08\x01\x12D\n\treference\x18\x03 \x01(\x0b2&.workflows.v1.StorageLocationReferenceR\treference"_\n\x19AWSSNSStorageSubscription\x12\x1b\n\ttopic_arn\x18\x01 \x01(\tR\x08topicArn\x12%\n\x0emessage_format\x18\x02 \x01(\tR\rmessageFormat"\x95\x01\n\x1fGooglePubSubStorageSubscription\x12"\n\x0csubscription\x18\x01 \x01(\tR\x0csubscription\x122\n\x15service_account_email\x18\x02 \x01(\tR\x13serviceAccountEmail\x12\x1a\n\x08audience\x18\x03 \x01(\tR\x08audience"\xae\x01\n!AzureEventGridStorageSubscription\x122\n\x15webhook_secret_header\x18\x01 \x01(\tR\x13webhookSecretHeader\x12%\n\x0ewebhook_secret\x18\x02 \x01(\tR\rwebhookSecret\x12.\n\x13webhook_secret_hash\x18\x03 \x01(\x0cR\x11webhookSecretHash"\xec\x03\n\x13StorageSubscription\x12\x1e\n\x02id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x02id\x122\n\x15storage_location_slug\x18\x02 \x01(\tR\x13storageLocationSlug\x129\n\x04type\x18\x03 \x01(\x0e2%.workflows.v1.StorageSubscriptionTypeR\x04type\x12\x1a\n\x08endpoint\x18\x04 \x01(\tR\x08endpoint\x129\n\ncreated_at\x18\x06 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12@\n\x07aws_sns\x18\x07 \x01(\x0b2\'.workflows.v1.AWSSNSStorageSubscriptionR\x06awsSns\x12R\n\rgoogle_pubsub\x18\x08 \x01(\x0b2-.workflows.v1.GooglePubSubStorageSubscriptionR\x0cgooglePubsub\x12Y\n\x10azure_event_grid\x18\t \x01(\x0b2/.workflows.v1.AzureEventGridStorageSubscriptionR\x0eazureEventGrid"\x82\x03\n CreateStorageSubscriptionRequest\x122\n\x15storage_location_slug\x18\x01 \x01(\tR\x13storageLocationSlug\x129\n\x04type\x18\x02 \x01(\x0e2%.workflows.v1.StorageSubscriptionTypeR\x04type\x12@\n\x07aws_sns\x18\x03 \x01(\x0b2\'.workflows.v1.AWSSNSStorageSubscriptionR\x06awsSns\x12R\n\rgoogle_pubsub\x18\x04 \x01(\x0b2-.workflows.v1.GooglePubSubStorageSubscriptionR\x0cgooglePubsub\x12Y\n\x10azure_event_grid\x18\x05 \x01(\x0b2/.workflows.v1.AzureEventGridStorageSubscriptionR\x0eazureEventGrid"U\n\x1fListStorageSubscriptionsRequest\x122\n\x15storage_location_slug\x18\x01 \x01(\tR\x13storageLocationSlug"\xc0\x01\n\x1aNotifyObjectCreatedRequest\x12F\n\x17storage_subscription_id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x15storageSubscriptionId\x12\x1f\n\x0bobject_path\x18\x02 \x01(\tR\nobjectPath\x129\n\nevent_time\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\teventTime"_\n\x14StorageSubscriptions\x12G\n\rsubscriptions\x18\x01 \x03(\x0b2!.workflows.v1.StorageSubscriptionR\rsubscriptions"\x90\x03\n\x18StorageSubscriptionEvent\x12\x1e\n\x02id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x02id\x12\x1d\n\nobject_key\x18\x02 \x01(\tR\tobjectKey\x122\n\x04type\x18\x03 \x01(\x0e2\x1e.workflows.v1.StorageEventTypeR\x04type\x129\n\nevent_time\x18\x04 \x01(\x0b2\x1a.google.protobuf.TimestampR\teventTime\x12;\n\x0breceived_at\x18\x05 \x01(\x0b2\x1a.google.protobuf.TimestampR\nreceivedAt\x12A\n\x0etriggered_jobs\x18\x06 \x03(\x0b2\x1a.workflows.v1.TriggeredJobR\rtriggeredJobs\x12F\n\x17storage_subscription_id\x18\x07 \x01(\x0b2\x0e.tilebox.v1.IDR\x15storageSubscriptionId"\x8d\x01\n$ListStorageSubscriptionEventsRequest\x122\n\x15storage_location_slug\x18\x01 \x01(\tR\x13storageLocationSlug\x121\n\x04page\x18\x02 \x01(\x0b2\x16.tilebox.v1.PaginationR\x04pageB\x05\xaa\x01\x02\x08\x01"\x97\x01\n\x19StorageSubscriptionEvents\x12>\n\x06events\x18\x01 \x03(\x0b2&.workflows.v1.StorageSubscriptionEventR\x06events\x12:\n\tnext_page\x18\x02 \x01(\x0b2\x16.tilebox.v1.PaginationR\x08nextPageB\x05\xaa\x01\x02\x08\x01"O\n\x10StorageLocations\x12;\n\tlocations\x18\x01 \x03(\x0b2\x1d.workflows.v1.StorageLocationR\tlocations"\xaa\x01\n\x15TriggeredStorageEvent\x12>\n\x13storage_location_id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x11storageLocationId\x122\n\x04type\x18\x02 \x01(\x0e2\x1e.workflows.v1.StorageEventTypeR\x04type\x12\x1d\n\nobject_key\x18\x03 \x01(\tR\tobjectKey*\xe8\x01\n\x0bStorageType\x12\x1c\n\x18STORAGE_TYPE_UNSPECIFIED\x10\x00\x12\x14\n\x10STORAGE_TYPE_GCS\x10\x01\x12\x17\n\x13STORAGE_TYPE_AWS_S3\x10\x02\x12\x16\n\x12STORAGE_TYPE_LOCAL\x10\x03\x12\x1b\n\x17STORAGE_TYPE_AZURE_BLOB\x10\x04\x12\x1e\n\x1aSTORAGE_TYPE_CLOUDFLARE_R2\x10\x05\x12\x17\n\x13STORAGE_TYPE_TIGRIS\x10\x06\x12\x1e\n\x1aSTORAGE_TYPE_S3_COMPATIBLE\x10\x07*\xf3\x01\n\x17StorageSubscriptionType\x12)\n%STORAGE_SUBSCRIPTION_TYPE_UNSPECIFIED\x10\x00\x12%\n!STORAGE_SUBSCRIPTION_TYPE_AWS_SNS\x10\x01\x12+\n\'STORAGE_SUBSCRIPTION_TYPE_GOOGLE_PUBSUB\x10\x02\x12.\n*STORAGE_SUBSCRIPTION_TYPE_AZURE_EVENT_GRID\x10\x03\x12)\n%STORAGE_SUBSCRIPTION_TYPE_TILEBOX_CLI\x10\x04*V\n\x10StorageEventType\x12"\n\x1eSTORAGE_EVENT_TYPE_UNSPECIFIED\x10\x00\x12\x1e\n\x1aSTORAGE_EVENT_TYPE_CREATED\x10\x012\xf5\n\n\x16StorageLocationService\x12N\n\x14ListStorageLocations\x12\x16.google.protobuf.Empty\x1a\x1e.workflows.v1.StorageLocations\x12\\\n\x12GetStorageLocation\x12\'.workflows.v1.GetStorageLocationRequest\x1a\x1d.workflows.v1.StorageLocation\x12b\n\x15CreateStorageLocation\x12*.workflows.v1.CreateStorageLocationRequest\x1a\x1d.workflows.v1.StorageLocation\x12b\n\x15UpdateStorageLocation\x12*.workflows.v1.UpdateStorageLocationRequest\x1a\x1d.workflows.v1.StorageLocation\x12[\n\x15DeleteStorageLocation\x12*.workflows.v1.DeleteStorageLocationRequest\x1a\x16.google.protobuf.Empty\x12d\n\x11TestStorageAccess\x12&.workflows.v1.TestStorageAccessRequest\x1a\'.workflows.v1.TestStorageAccessResponse\x12q\n\x1aCreateStorageAccessSession\x12/.workflows.v1.CreateStorageAccessSessionRequest\x1a".workflows.v1.StorageAccessSession\x12g\n\x12ListStorageObjects\x12\'.workflows.v1.ListStorageObjectsRequest\x1a(.workflows.v1.ListStorageObjectsResponse\x12n\n\x19CreateStorageSubscription\x12..workflows.v1.CreateStorageSubscriptionRequest\x1a!.workflows.v1.StorageSubscription\x12m\n\x18ListStorageSubscriptions\x12-.workflows.v1.ListStorageSubscriptionsRequest\x1a".workflows.v1.StorageSubscriptions\x12K\n\x16GetStorageSubscription\x12\x0e.tilebox.v1.ID\x1a!.workflows.v1.StorageSubscription\x12C\n\x19DeleteStorageSubscription\x12\x0e.tilebox.v1.ID\x1a\x16.google.protobuf.Empty\x12|\n\x1dListStorageSubscriptionEvents\x122.workflows.v1.ListStorageSubscriptionEventsRequest\x1a\'.workflows.v1.StorageSubscriptionEvents\x12W\n\x13NotifyObjectCreated\x12(.workflows.v1.NotifyObjectCreatedRequest\x1a\x16.google.protobuf.EmptyB\x05\x92\x03\x02\x08\x02b\x08editionsp\xe8\x07',
+    b'\n#workflows/v1/storage_location.proto\x12\x0cworkflows.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x13tilebox/v1/id.proto\x1a\x16tilebox/v1/query.proto\x1a!workflows/v1/storage_access.proto"\x91\x01\n\x14StorageLocationStats\x12\x1d\n\nsize_bytes\x18\x01 \x01(\x03R\tsizeBytes\x12!\n\x0cobject_count\x18\x02 \x01(\x03R\x0bobjectCount\x127\n\tsynced_at\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\x08syncedAt"\xac\x02\n\x0fStorageLocation\x12\x1e\n\x02id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x02id\x12\x12\n\x04slug\x18\x02 \x01(\tR\x04slug\x12\x1e\n\x08location\x18\x03 \x01(\tR\x08locationB\x02\x18\x01\x121\n\x04type\x18\x04 \x01(\x0e2\x19.workflows.v1.StorageTypeR\x04typeB\x02\x18\x01\x12\x12\n\x04name\x18\x05 \x01(\tR\x04name\x12D\n\treference\x18\x06 \x01(\x0b2&.workflows.v1.StorageLocationReferenceR\treference\x128\n\x05stats\x18\x07 \x01(\x0b2".workflows.v1.StorageLocationStatsR\x05stats"\xba\x05\n\x18StorageLocationReference\x12F\n\raws_s3_bucket\x18\x01 \x01(\x0b2".workflows.v1.AWSS3BucketReferenceR\x0bawsS3Bucket\x12?\n\ngcs_bucket\x18\x02 \x01(\x0b2 .workflows.v1.GCSBucketReferenceR\tgcsBucket\x12?\n\nazure_blob\x18\x03 \x01(\x0b2 .workflows.v1.AzureBlobReferenceR\tazureBlob\x122\n\x05local\x18\x04 \x01(\x0b2\x1c.workflows.v1.LocalReferenceR\x05local\x12-\n\x04type\x18\x05 \x01(\x0e2\x19.workflows.v1.StorageTypeR\x04type\x12[\n\x14s3_compatible_bucket\x18\x06 \x01(\x0b2).workflows.v1.S3CompatibleBucketReferenceR\x12s3CompatibleBucket\x12<\n\tr2_bucket\x18\x07 \x01(\x0b2\x1f.workflows.v1.R2BucketReferenceR\x08r2Bucket\x12H\n\rtigris_bucket\x18\x08 \x01(\x0b2#.workflows.v1.TigrisBucketReferenceR\x0ctigrisBucket\x12,\n\x0edefault_prefix\x18\t \x01(\tR\rdefaultPrefixB\x05\xaa\x01\x02\x08\x01\x12^\n\x15tilebox_hosted_bucket\x18\n \x01(\x0b2*.workflows.v1.TileboxHostedBucketReferenceR\x13tileboxHostedBucket"\xd4\x01\n\x1bS3CompatibleBucketReference\x12\x16\n\x06bucket\x18\x01 \x01(\tR\x06bucket\x12\x1a\n\x08endpoint\x18\x02 \x01(\tR\x08endpoint\x12\x16\n\x06region\x18\x03 \x01(\tR\x06region\x12(\n\x10force_path_style\x18\x04 \x01(\x08R\x0eforcePathStyle\x12?\n\x06access\x18\x05 \x01(\x0b2\'.workflows.v1.S3CompatibleStorageAccessR\x06access"~\n\x11R2BucketReference\x12\x16\n\x06bucket\x18\x01 \x01(\tR\x06bucket\x12\x1a\n\x08endpoint\x18\x02 \x01(\tR\x08endpoint\x125\n\x06access\x18\x03 \x01(\x0b2\x1d.workflows.v1.R2StorageAccessR\x06access"j\n\x15TigrisBucketReference\x12\x16\n\x06bucket\x18\x01 \x01(\tR\x06bucket\x129\n\x06access\x18\x02 \x01(\x0b2!.workflows.v1.TigrisStorageAccessR\x06access"]\n\x1aTileboxHostedLifecycleRule\x12\x16\n\x06prefix\x18\x01 \x01(\tR\x06prefix\x12\'\n\x0fexpiration_days\x18\x02 \x01(\x05R\x0eexpirationDays"]\n\x1bTileboxHostedLifecycleRules\x12>\n\x05rules\x18\x01 \x03(\x0b2(.workflows.v1.TileboxHostedLifecycleRuleR\x05rules"\xcc\x01\n\x1cTileboxHostedBucketReference\x12\x16\n\x06bucket\x18\x01 \x01(\tR\x06bucket\x12@\n\x06region\x18\x02 \x01(\x0e2(.workflows.v1.TileboxHostedStorageRegionR\x06region\x12R\n\x0flifecycle_rules\x18\x03 \x01(\x0b2).workflows.v1.TileboxHostedLifecycleRulesR\x0elifecycleRules"\xa7\x01\n\x14AWSS3BucketReference\x12\x16\n\x06bucket\x18\x01 \x01(\tR\x06bucket\x12\x16\n\x06region\x18\x02 \x01(\tR\x06region\x128\n\x06access\x18\x03 \x01(\x0b2 .workflows.v1.AWSS3StorageAccessR\x06access\x12%\n\x0erequester_pays\x18\x04 \x01(\x08R\rrequesterPays"\x9f\x01\n\x12GCSBucketReference\x12\x16\n\x06bucket\x18\x01 \x01(\tR\x06bucket\x12\x1d\n\nproject_id\x18\x02 \x01(\tR\tprojectId\x12\x1a\n\x08location\x18\x03 \x01(\tR\x08location\x126\n\x06access\x18\x04 \x01(\x0b2\x1e.workflows.v1.GCSStorageAccessR\x06access"\xc7\x01\n\x12AzureBlobReference\x12=\n\x1bstorage_account_resource_id\x18\x01 \x01(\tR\x18storageAccountResourceId\x12\x1c\n\tcontainer\x18\x02 \x01(\tR\tcontainer\x12\x16\n\x06region\x18\x03 \x01(\tR\x06region\x12<\n\x06access\x18\x04 \x01(\x0b2$.workflows.v1.AzureBlobStorageAccessR\x06access"$\n\x0eLocalReference\x12\x12\n\x04path\x18\x01 \x01(\tR\x04path"\x8d\x01\n\x0cTriggeredJob\x12%\n\x06job_id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x05jobId\x123\n\rautomation_id\x18\x02 \x01(\x0b2\x0e.tilebox.v1.IDR\x0cautomationId\x12!\n\x0cglob_pattern\x18\x03 \x01(\tR\x0bglobPattern"R\n\rTriggeredJobs\x12A\n\x0etriggered_jobs\x18\x01 \x03(\x0b2\x1a.workflows.v1.TriggeredJobR\rtriggeredJobs"\x93\x01\n\x1cCreateStorageLocationRequest\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12D\n\treference\x18\x02 \x01(\x0b2&.workflows.v1.StorageLocationReferenceR\treference\x12\x19\n\x04slug\x18\x03 \x01(\tR\x04slugB\x05\xaa\x01\x02\x08\x01"V\n\x19GetStorageLocationRequest\x12\x1e\n\x02id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x02id\x12\x19\n\x04slug\x18\x02 \x01(\tR\x04slugB\x05\xaa\x01\x02\x08\x01"2\n\x1cDeleteStorageLocationRequest\x12\x12\n\x04slug\x18\x01 \x01(\tR\x04slug"\xd1\x01\n\x18TestStorageAccessRequest\x12\x19\n\x04slug\x18\x01 \x01(\tR\x04slugB\x05\xaa\x01\x02\x08\x01\x12$\n\nobject_key\x18\x02 \x01(\tR\tobjectKeyB\x05\xaa\x01\x02\x08\x01\x12Q\n\x0ecreate_request\x18\x03 \x01(\x0b2*.workflows.v1.CreateStorageLocationRequestR\rcreateRequest\x12!\n\x0cverify_write\x18\x04 \x01(\x08R\x0bverifyWrite"\xa8\x01\n\x19TestStorageAccessResponse\x12\x19\n\x04list\x18\x01 \x01(\x08R\x04listB\x05\xaa\x01\x02\x08\x01\x12\x19\n\x04read\x18\x02 \x01(\x08R\x04readB\x05\xaa\x01\x02\x08\x01\x12\x1b\n\x05write\x18\x03 \x01(\x08R\x05writeB\x05\xaa\x01\x02\x08\x01\x12\x1d\n\x06delete\x18\x04 \x01(\x08R\x06deleteB\x05\xaa\x01\x02\x08\x01\x12\x19\n\x04cors\x18\x05 \x01(\x08R\x04corsB\x05\xaa\x01\x02\x08\x01"\xa1\x01\n\x19ListStorageObjectsRequest\x12\x12\n\x04slug\x18\x01 \x01(\tR\x04slug\x12\x16\n\x06prefix\x18\x02 \x01(\tR\x06prefix\x12\x1c\n\tdelimiter\x18\x03 \x01(\tR\tdelimiter\x12\x1b\n\tpage_size\x18\x04 \x01(\x05R\x08pageSize\x12\x1d\n\npage_token\x18\x05 \x01(\tR\tpageToken"v\n\rStorageObject\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x12\n\x04size\x18\x02 \x01(\x03R\x04size\x12?\n\rlast_modified\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\x0clastModified"\xa4\x01\n\x1aListStorageObjectsResponse\x125\n\x07objects\x18\x01 \x03(\x0b2\x1b.workflows.v1.StorageObjectR\x07objects\x12\'\n\x0fcommon_prefixes\x18\x02 \x03(\tR\x0ecommonPrefixes\x12&\n\x0fnext_page_token\x18\x03 \x01(\tR\rnextPageToken"\x95\x01\n\x1dCreateStorageObjectURLRequest\x12\x1e\n\x02id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x02id\x12\x19\n\x04slug\x18\x02 \x01(\tR\x04slugB\x05\xaa\x01\x02\x08\x01\x12\x1d\n\nobject_key\x18\x03 \x01(\tR\tobjectKey\x12\x1a\n\x08download\x18\x04 \x01(\x08R\x08download"m\n\x1eCreateStorageObjectURLResponse\x12\x10\n\x03url\x18\x01 \x01(\tR\x03url\x129\n\nexpires_at\x18\x02 \x01(\x0b2\x1a.google.protobuf.TimestampR\texpiresAt"\x85\x01\n\x13StorageUploadObject\x12\x1d\n\nobject_key\x18\x01 \x01(\tR\tobjectKey\x12,\n\x0econtent_length\x18\x02 \x01(\x03R\rcontentLengthB\x05\xaa\x01\x02\x08\x01\x12!\n\x0ccontent_type\x18\x03 \x01(\tR\x0bcontentType"q\n\x1eCreateStorageUploadURLsRequest\x12\x12\n\x04slug\x18\x01 \x01(\tR\x04slug\x12;\n\x07objects\x18\x02 \x03(\x0b2!.workflows.v1.StorageUploadObjectR\x07objects"\x81\x02\n\x10StorageUploadURL\x12\x1d\n\nobject_key\x18\x01 \x01(\tR\tobjectKey\x12\x10\n\x03url\x18\x02 \x01(\tR\x03url\x129\n\nexpires_at\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\texpiresAt\x12E\n\x07headers\x18\x04 \x03(\x0b2+.workflows.v1.StorageUploadURL.HeadersEntryR\x07headers\x1a:\n\x0cHeadersEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x028\x01"[\n\x1fCreateStorageUploadURLsResponse\x128\n\x07uploads\x18\x01 \x03(\x0b2\x1e.workflows.v1.StorageUploadURLR\x07uploads"\x92\x01\n\x1bDeleteStorageObjectsRequest\x12\x12\n\x04slug\x18\x01 \x01(\tR\x04slug\x12\x1f\n\x0bobject_keys\x18\x02 \x03(\tR\nobjectKeys\x12\x1d\n\x06prefix\x18\x03 \x01(\tR\x06prefixB\x05\xaa\x01\x02\x08\x01\x12\x1f\n\x0bmax_objects\x18\x04 \x01(\x05R\nmaxObjects"^\n\x1cDeleteStorageObjectsResponse\x12#\n\rdeleted_count\x18\x01 \x01(\x03R\x0cdeletedCount\x12\x19\n\x08has_more\x18\x02 \x01(\x08R\x07hasMore"\x93\x01\n\x1cUpdateStorageLocationRequest\x12\x12\n\x04slug\x18\x01 \x01(\tR\x04slug\x12\x19\n\x04name\x18\x02 \x01(\tR\x04nameB\x05\xaa\x01\x02\x08\x01\x12D\n\treference\x18\x03 \x01(\x0b2&.workflows.v1.StorageLocationReferenceR\treference"_\n\x19AWSSNSStorageSubscription\x12\x1b\n\ttopic_arn\x18\x01 \x01(\tR\x08topicArn\x12%\n\x0emessage_format\x18\x02 \x01(\tR\rmessageFormat"\x95\x01\n\x1fGooglePubSubStorageSubscription\x12"\n\x0csubscription\x18\x01 \x01(\tR\x0csubscription\x122\n\x15service_account_email\x18\x02 \x01(\tR\x13serviceAccountEmail\x12\x1a\n\x08audience\x18\x03 \x01(\tR\x08audience"\xae\x01\n!AzureEventGridStorageSubscription\x122\n\x15webhook_secret_header\x18\x01 \x01(\tR\x13webhookSecretHeader\x12%\n\x0ewebhook_secret\x18\x02 \x01(\tR\rwebhookSecret\x12.\n\x13webhook_secret_hash\x18\x03 \x01(\x0cR\x11webhookSecretHash"\xec\x03\n\x13StorageSubscription\x12\x1e\n\x02id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x02id\x122\n\x15storage_location_slug\x18\x02 \x01(\tR\x13storageLocationSlug\x129\n\x04type\x18\x03 \x01(\x0e2%.workflows.v1.StorageSubscriptionTypeR\x04type\x12\x1a\n\x08endpoint\x18\x04 \x01(\tR\x08endpoint\x129\n\ncreated_at\x18\x06 \x01(\x0b2\x1a.google.protobuf.TimestampR\tcreatedAt\x12@\n\x07aws_sns\x18\x07 \x01(\x0b2\'.workflows.v1.AWSSNSStorageSubscriptionR\x06awsSns\x12R\n\rgoogle_pubsub\x18\x08 \x01(\x0b2-.workflows.v1.GooglePubSubStorageSubscriptionR\x0cgooglePubsub\x12Y\n\x10azure_event_grid\x18\t \x01(\x0b2/.workflows.v1.AzureEventGridStorageSubscriptionR\x0eazureEventGrid"\x82\x03\n CreateStorageSubscriptionRequest\x122\n\x15storage_location_slug\x18\x01 \x01(\tR\x13storageLocationSlug\x129\n\x04type\x18\x02 \x01(\x0e2%.workflows.v1.StorageSubscriptionTypeR\x04type\x12@\n\x07aws_sns\x18\x03 \x01(\x0b2\'.workflows.v1.AWSSNSStorageSubscriptionR\x06awsSns\x12R\n\rgoogle_pubsub\x18\x04 \x01(\x0b2-.workflows.v1.GooglePubSubStorageSubscriptionR\x0cgooglePubsub\x12Y\n\x10azure_event_grid\x18\x05 \x01(\x0b2/.workflows.v1.AzureEventGridStorageSubscriptionR\x0eazureEventGrid"U\n\x1fListStorageSubscriptionsRequest\x122\n\x15storage_location_slug\x18\x01 \x01(\tR\x13storageLocationSlug"\xc0\x01\n\x1aNotifyObjectCreatedRequest\x12F\n\x17storage_subscription_id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x15storageSubscriptionId\x12\x1f\n\x0bobject_path\x18\x02 \x01(\tR\nobjectPath\x129\n\nevent_time\x18\x03 \x01(\x0b2\x1a.google.protobuf.TimestampR\teventTime"_\n\x14StorageSubscriptions\x12G\n\rsubscriptions\x18\x01 \x03(\x0b2!.workflows.v1.StorageSubscriptionR\rsubscriptions"\x90\x03\n\x18StorageSubscriptionEvent\x12\x1e\n\x02id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x02id\x12\x1d\n\nobject_key\x18\x02 \x01(\tR\tobjectKey\x122\n\x04type\x18\x03 \x01(\x0e2\x1e.workflows.v1.StorageEventTypeR\x04type\x129\n\nevent_time\x18\x04 \x01(\x0b2\x1a.google.protobuf.TimestampR\teventTime\x12;\n\x0breceived_at\x18\x05 \x01(\x0b2\x1a.google.protobuf.TimestampR\nreceivedAt\x12A\n\x0etriggered_jobs\x18\x06 \x03(\x0b2\x1a.workflows.v1.TriggeredJobR\rtriggeredJobs\x12F\n\x17storage_subscription_id\x18\x07 \x01(\x0b2\x0e.tilebox.v1.IDR\x15storageSubscriptionId"\x8d\x01\n$ListStorageSubscriptionEventsRequest\x122\n\x15storage_location_slug\x18\x01 \x01(\tR\x13storageLocationSlug\x121\n\x04page\x18\x02 \x01(\x0b2\x16.tilebox.v1.PaginationR\x04pageB\x05\xaa\x01\x02\x08\x01"\x97\x01\n\x19StorageSubscriptionEvents\x12>\n\x06events\x18\x01 \x03(\x0b2&.workflows.v1.StorageSubscriptionEventR\x06events\x12:\n\tnext_page\x18\x02 \x01(\x0b2\x16.tilebox.v1.PaginationR\x08nextPageB\x05\xaa\x01\x02\x08\x01"O\n\x10StorageLocations\x12;\n\tlocations\x18\x01 \x03(\x0b2\x1d.workflows.v1.StorageLocationR\tlocations"\xaa\x01\n\x15TriggeredStorageEvent\x12>\n\x13storage_location_id\x18\x01 \x01(\x0b2\x0e.tilebox.v1.IDR\x11storageLocationId\x122\n\x04type\x18\x02 \x01(\x0e2\x1e.workflows.v1.StorageEventTypeR\x04type\x12\x1d\n\nobject_key\x18\x03 \x01(\tR\tobjectKey*\x89\x02\n\x0bStorageType\x12\x1c\n\x18STORAGE_TYPE_UNSPECIFIED\x10\x00\x12\x14\n\x10STORAGE_TYPE_GCS\x10\x01\x12\x17\n\x13STORAGE_TYPE_AWS_S3\x10\x02\x12\x16\n\x12STORAGE_TYPE_LOCAL\x10\x03\x12\x1b\n\x17STORAGE_TYPE_AZURE_BLOB\x10\x04\x12\x1e\n\x1aSTORAGE_TYPE_CLOUDFLARE_R2\x10\x05\x12\x17\n\x13STORAGE_TYPE_TIGRIS\x10\x06\x12\x1e\n\x1aSTORAGE_TYPE_S3_COMPATIBLE\x10\x07\x12\x1f\n\x1bSTORAGE_TYPE_TILEBOX_HOSTED\x10\x08*\xaf\x02\n\x1aTileboxHostedStorageRegion\x12-\n)TILEBOX_HOSTED_STORAGE_REGION_UNSPECIFIED\x10\x00\x12,\n(TILEBOX_HOSTED_STORAGE_REGION_EU_CENTRAL\x10\x01\x12)\n%TILEBOX_HOSTED_STORAGE_REGION_US_EAST\x10\x02\x12)\n%TILEBOX_HOSTED_STORAGE_REGION_US_WEST\x10\x03\x12.\n*TILEBOX_HOSTED_STORAGE_REGION_AP_SOUTHEAST\x10\x04\x12.\n*TILEBOX_HOSTED_STORAGE_REGION_AP_NORTHEAST\x10\x05*\xa1\x02\n\x17StorageSubscriptionType\x12)\n%STORAGE_SUBSCRIPTION_TYPE_UNSPECIFIED\x10\x00\x12%\n!STORAGE_SUBSCRIPTION_TYPE_AWS_SNS\x10\x01\x12+\n\'STORAGE_SUBSCRIPTION_TYPE_GOOGLE_PUBSUB\x10\x02\x12.\n*STORAGE_SUBSCRIPTION_TYPE_AZURE_EVENT_GRID\x10\x03\x12)\n%STORAGE_SUBSCRIPTION_TYPE_TILEBOX_CLI\x10\x04\x12,\n(STORAGE_SUBSCRIPTION_TYPE_TILEBOX_HOSTED\x10\x05*V\n\x10StorageEventType\x12"\n\x1eSTORAGE_EVENT_TYPE_UNSPECIFIED\x10\x00\x12\x1e\n\x1aSTORAGE_EVENT_TYPE_CREATED\x10\x012\xd1\r\n\x16StorageLocationService\x12N\n\x14ListStorageLocations\x12\x16.google.protobuf.Empty\x1a\x1e.workflows.v1.StorageLocations\x12\\\n\x12GetStorageLocation\x12\'.workflows.v1.GetStorageLocationRequest\x1a\x1d.workflows.v1.StorageLocation\x12b\n\x15CreateStorageLocation\x12*.workflows.v1.CreateStorageLocationRequest\x1a\x1d.workflows.v1.StorageLocation\x12b\n\x15UpdateStorageLocation\x12*.workflows.v1.UpdateStorageLocationRequest\x1a\x1d.workflows.v1.StorageLocation\x12[\n\x15DeleteStorageLocation\x12*.workflows.v1.DeleteStorageLocationRequest\x1a\x16.google.protobuf.Empty\x12d\n\x11TestStorageAccess\x12&.workflows.v1.TestStorageAccessRequest\x1a\'.workflows.v1.TestStorageAccessResponse\x12q\n\x1aCreateStorageAccessSession\x12/.workflows.v1.CreateStorageAccessSessionRequest\x1a".workflows.v1.StorageAccessSession\x12g\n\x12ListStorageObjects\x12\'.workflows.v1.ListStorageObjectsRequest\x1a(.workflows.v1.ListStorageObjectsResponse\x12s\n\x16CreateStorageObjectURL\x12+.workflows.v1.CreateStorageObjectURLRequest\x1a,.workflows.v1.CreateStorageObjectURLResponse\x12v\n\x17CreateStorageUploadURLs\x12,.workflows.v1.CreateStorageUploadURLsRequest\x1a-.workflows.v1.CreateStorageUploadURLsResponse\x12m\n\x14DeleteStorageObjects\x12).workflows.v1.DeleteStorageObjectsRequest\x1a*.workflows.v1.DeleteStorageObjectsResponse\x12n\n\x19CreateStorageSubscription\x12..workflows.v1.CreateStorageSubscriptionRequest\x1a!.workflows.v1.StorageSubscription\x12m\n\x18ListStorageSubscriptions\x12-.workflows.v1.ListStorageSubscriptionsRequest\x1a".workflows.v1.StorageSubscriptions\x12K\n\x16GetStorageSubscription\x12\x0e.tilebox.v1.ID\x1a!.workflows.v1.StorageSubscription\x12C\n\x19DeleteStorageSubscription\x12\x0e.tilebox.v1.ID\x1a\x16.google.protobuf.Empty\x12|\n\x1dListStorageSubscriptionEvents\x122.workflows.v1.ListStorageSubscriptionEventsRequest\x1a\'.workflows.v1.StorageSubscriptionEvents\x12W\n\x13NotifyObjectCreated\x12(.workflows.v1.NotifyObjectCreatedRequest\x1a\x16.google.protobuf.EmptyB\x05\x92\x03\x02\x08\x02b\x08editionsp\xe8\x07',
     [
         empty_pb.desc(),
         timestamp_pb.desc(),
@@ -1802,11 +2435,15 @@ _DESC = file_desc(
         storage_access_pb.desc(),
     ],
     {
+        "StorageLocationStats": StorageLocationStats,
         "StorageLocation": StorageLocation,
         "StorageLocationReference": StorageLocationReference,
         "S3CompatibleBucketReference": S3CompatibleBucketReference,
         "R2BucketReference": R2BucketReference,
         "TigrisBucketReference": TigrisBucketReference,
+        "TileboxHostedLifecycleRule": TileboxHostedLifecycleRule,
+        "TileboxHostedLifecycleRules": TileboxHostedLifecycleRules,
+        "TileboxHostedBucketReference": TileboxHostedBucketReference,
         "AWSS3BucketReference": AWSS3BucketReference,
         "GCSBucketReference": GCSBucketReference,
         "AzureBlobReference": AzureBlobReference,
@@ -1821,6 +2458,14 @@ _DESC = file_desc(
         "ListStorageObjectsRequest": ListStorageObjectsRequest,
         "StorageObject": StorageObject,
         "ListStorageObjectsResponse": ListStorageObjectsResponse,
+        "CreateStorageObjectURLRequest": CreateStorageObjectURLRequest,
+        "CreateStorageObjectURLResponse": CreateStorageObjectURLResponse,
+        "StorageUploadObject": StorageUploadObject,
+        "CreateStorageUploadURLsRequest": CreateStorageUploadURLsRequest,
+        "StorageUploadURL": StorageUploadURL,
+        "CreateStorageUploadURLsResponse": CreateStorageUploadURLsResponse,
+        "DeleteStorageObjectsRequest": DeleteStorageObjectsRequest,
+        "DeleteStorageObjectsResponse": DeleteStorageObjectsResponse,
         "UpdateStorageLocationRequest": UpdateStorageLocationRequest,
         "AWSSNSStorageSubscription": AWSSNSStorageSubscription,
         "GooglePubSubStorageSubscription": GooglePubSubStorageSubscription,
@@ -1836,6 +2481,7 @@ _DESC = file_desc(
         "StorageLocations": StorageLocations,
         "TriggeredStorageEvent": TriggeredStorageEvent,
         "StorageType": StorageType,
+        "TileboxHostedStorageRegion": TileboxHostedStorageRegion,
         "StorageSubscriptionType": StorageSubscriptionType,
         "StorageEventType": StorageEventType,
     },

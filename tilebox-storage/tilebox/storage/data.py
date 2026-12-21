@@ -1,12 +1,15 @@
 """Domain data models for saved Tilebox storage locations and subscription events."""
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Self, TypeAlias
+from enum import StrEnum
+from typing import Literal, NotRequired, Self, TypeAlias, TypedDict
 from uuid import UUID
 
+from _tilebox.storage_uri import validate_slug
 from _tilebox.time import timestamp_to_datetime
-from _tilebox.uuid import uuid_message_to_uuid
+from _tilebox.uuid import must_uuid_to_uuid_message, uuid_message_to_uuid
 from tilebox.storage.events import StorageEventType
 from tilebox.storage.proto.workflows.v1 import storage_location_pb as pb
 
@@ -108,6 +111,166 @@ class TigrisBucketReference:
     bucket: str
 
 
+class StorageRegion(StrEnum):
+    """Geographic region where a Tilebox-hosted storage location stores object data."""
+
+    EU_CENTRAL = "eu-central"
+    US_EAST = "us-east"
+    US_WEST = "us-west"
+    AP_SOUTHEAST = "ap-southeast"
+    AP_NORTHEAST = "ap-northeast"
+
+
+StorageRegionLiteral: TypeAlias = Literal["eu-central", "us-east", "us-west", "ap-southeast", "ap-northeast"]
+StorageRegionLike: TypeAlias = StorageRegion | StorageRegionLiteral
+
+_REGION_TO_PROTO: dict[StorageRegion, pb.TileboxHostedStorageRegion] = {
+    StorageRegion.EU_CENTRAL: pb.TileboxHostedStorageRegion.EU_CENTRAL,
+    StorageRegion.US_EAST: pb.TileboxHostedStorageRegion.US_EAST,
+    StorageRegion.US_WEST: pb.TileboxHostedStorageRegion.US_WEST,
+    StorageRegion.AP_SOUTHEAST: pb.TileboxHostedStorageRegion.AP_SOUTHEAST,
+    StorageRegion.AP_NORTHEAST: pb.TileboxHostedStorageRegion.AP_NORTHEAST,
+}
+_PROTO_TO_REGION: dict[pb.TileboxHostedStorageRegion, StorageRegion] = {
+    proto: region for region, proto in _REGION_TO_PROTO.items()
+}
+
+
+def _parse_storage_region(region: StorageRegionLike | None) -> pb.TileboxHostedStorageRegion:
+    """Convert a `StorageRegion` enum or region string to its protobuf enum value."""
+    if region is None:
+        return pb.TileboxHostedStorageRegion.UNSPECIFIED
+    if isinstance(region, StorageRegion):
+        return _REGION_TO_PROTO[region]
+    if isinstance(region, str):
+        normalized = region.strip().lower().replace("_", "-")
+        try:
+            return _REGION_TO_PROTO[StorageRegion(normalized)]
+        except ValueError:
+            supported = ", ".join(r.value for r in StorageRegion)
+            raise ValueError(f"Unknown storage region {region!r}; expected one of: {supported}") from None
+    raise TypeError(f"Expected StorageRegion, str, or None, got {type(region).__name__}")
+
+
+class LifecycleRuleDict(TypedDict):
+    """Dictionary representation of an automatic object expiration rule.
+
+    Attributes:
+        prefix: Literal key prefix to match (for example `"tmp/"`). Omit or pass `""`
+            to match all objects in the bucket.
+        expiration_days: Permanently delete matching objects this many days after creation.
+    """
+
+    prefix: NotRequired[str]
+    expiration_days: int
+
+
+@dataclass(frozen=True, slots=True)
+class LifecycleRule:
+    """Automatic object expiration rule for a Tilebox-hosted storage location.
+
+    Attributes:
+        prefix: Literal key prefix to match (for example `"cache/"` or `"tmp/"`).
+            Empty string `""` matches all objects in the bucket.
+        expiration_days: Permanently delete matching objects this many days after creation
+            (executed at midnight UTC).
+    """
+
+    prefix: str
+    expiration_days: int
+
+
+LifecycleRuleLike: TypeAlias = LifecycleRule | LifecycleRuleDict
+
+
+def _lifecycle_rule_to_message(rule: LifecycleRuleLike) -> pb.TileboxHostedLifecycleRule:
+    if isinstance(rule, LifecycleRule):
+        prefix, expiration_days = rule.prefix, rule.expiration_days
+    elif isinstance(rule, Mapping):
+        unknown = set(rule) - {"prefix", "expiration_days"}
+        if unknown:
+            keys = ", ".join(sorted(repr(k) for k in unknown))
+            raise ValueError(f"Unknown lifecycle rule field(s): {keys}")
+        if "expiration_days" not in rule:
+            raise ValueError("Lifecycle rule dict must include 'expiration_days'")
+        prefix = rule.get("prefix", "")
+        expiration_days = rule["expiration_days"]
+    else:
+        raise TypeError(f"Expected LifecycleRule or dict, got {type(rule).__name__}")
+
+    if not isinstance(prefix, str):
+        raise TypeError(f"Lifecycle rule prefix must be a str, got {type(prefix).__name__}")
+    if isinstance(expiration_days, bool) or not isinstance(expiration_days, int):
+        raise TypeError(f"Lifecycle rule expiration_days must be an int, got {type(expiration_days).__name__}")
+    if expiration_days < 1:
+        raise ValueError(f"Lifecycle rule expiration_days must be at least 1, got {expiration_days}")
+    return pb.TileboxHostedLifecycleRule(prefix=prefix, expiration_days=expiration_days)
+
+
+def _lifecycle_rules_to_message(rules: Sequence[LifecycleRuleLike]) -> pb.TileboxHostedLifecycleRules:
+    if isinstance(rules, (str, bytes, Mapping)):
+        raise TypeError(f"lifecycle_rules must be a sequence of LifecycleRule or dict, got {type(rules).__name__}")
+    return pb.TileboxHostedLifecycleRules(rules=[_lifecycle_rule_to_message(rule) for rule in rules])
+
+
+@dataclass(frozen=True, slots=True)
+class TileboxHostedBucketReference:
+    """Reference to a Tilebox-hosted object storage bucket.
+
+    Attributes:
+        bucket: Server-assigned bucket name.
+        region: Geographic region where object data is stored, or `None` if unspecified or unrecognized.
+        lifecycle_rules: Automatic object expiration rules configured on the bucket.
+    """
+
+    bucket: str
+    region: StorageRegion | None = None
+    lifecycle_rules: tuple[LifecycleRule, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class StorageLocationStats:
+    """Periodically synced usage statistics for a Tilebox-hosted storage location.
+
+    Attributes:
+        size_bytes: Total stored size in bytes.
+        object_count: Total number of stored objects.
+        synced_at: Timestamp when these statistics were last synced, or `None` if unavailable.
+    """
+
+    size_bytes: int
+    object_count: int
+    synced_at: datetime | None = None
+
+    @classmethod
+    def from_message(cls, stats: pb.StorageLocationStats) -> Self:
+        return cls(
+            size_bytes=stats.size_bytes,
+            object_count=stats.object_count,
+            synced_at=timestamp_to_datetime(stats.synced_at) if stats.synced_at is not None else None,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PresignedURL:
+    """Short-lived read-only HTTPS GET URL for a stored object.
+
+    Attributes:
+        url: HTTPS GET URL for reading the object directly from the storage provider.
+        expires_at: Expiration time for signed URLs, or `None` for unsigned anonymous URLs.
+    """
+
+    url: str
+    expires_at: datetime | None = None
+
+    @classmethod
+    def from_message(cls, response: pb.CreateStorageObjectURLResponse) -> Self:
+        return cls(
+            url=response.url,
+            expires_at=timestamp_to_datetime(response.expires_at) if response.expires_at is not None else None,
+        )
+
+
 StorageLocationReference: TypeAlias = (
     AWSS3BucketReference
     | GCSBucketReference
@@ -116,6 +279,7 @@ StorageLocationReference: TypeAlias = (
     | S3CompatibleBucketReference
     | R2BucketReference
     | TigrisBucketReference
+    | TileboxHostedBucketReference
 )
 
 
@@ -144,6 +308,19 @@ def _reference_from_message(reference: pb.StorageLocationReference) -> StorageLo
         result = R2BucketReference(bucket=r2.bucket, endpoint=r2.endpoint)
     elif (tigris := reference.tigris_bucket) is not None:
         result = TigrisBucketReference(bucket=tigris.bucket)
+    elif (hosted := reference.tilebox_hosted_bucket) is not None:
+        rules = (
+            tuple(
+                LifecycleRule(prefix=r.prefix, expiration_days=r.expiration_days) for r in hosted.lifecycle_rules.rules
+            )
+            if hosted.lifecycle_rules is not None
+            else ()
+        )
+        result = TileboxHostedBucketReference(
+            bucket=hosted.bucket,
+            region=_PROTO_TO_REGION.get(hosted.region),
+            lifecycle_rules=rules,
+        )
     return result
 
 
@@ -159,6 +336,7 @@ class StorageLocation:
             provider type is unrecognized by this client version.
         default_prefix: Default folder prefix for browsing, or `""` for the bucket root.
             Object paths passed to storage methods remain bucket-relative.
+        stats: Periodically synced usage statistics for Tilebox-hosted buckets, or `None` if unavailable.
     """
 
     id: UUID
@@ -166,6 +344,7 @@ class StorageLocation:
     name: str
     reference: StorageLocationReference | None
     default_prefix: str = ""
+    stats: StorageLocationStats | None = None
 
     @classmethod
     def from_message(cls, location: pb.StorageLocation) -> Self:
@@ -182,7 +361,98 @@ class StorageLocation:
             name=location.name,
             reference=_reference_from_message(location.reference),
             default_prefix=location.reference.default_prefix,
+            stats=StorageLocationStats.from_message(location.stats) if location.stats is not None else None,
         )
+
+
+def _location_slug(location: str | StorageLocation) -> str:
+    if isinstance(location, StorageLocation):
+        return validate_slug(location.slug)
+    return validate_slug(location)
+
+
+def _validate_name(name: str) -> str:
+    if not isinstance(name, str):
+        raise TypeError(f"name must be a str, got {type(name).__name__}")
+    if not name.strip():
+        raise ValueError("name must be a non-empty string")
+    return name
+
+
+def _build_create_location_request(
+    slug: str,
+    *,
+    name: str | None = None,
+    region: StorageRegionLike | None = None,
+    default_prefix: str | None = None,
+    lifecycle_rules: Sequence[LifecycleRuleLike] | None = None,
+) -> pb.CreateStorageLocationRequest:
+    validated_slug = validate_slug(slug)
+    if validated_slug == "default":
+        raise ValueError("The slug 'default' is reserved for the automatic default storage location.")
+    resolved_name = validated_slug if name is None else _validate_name(name)
+    if default_prefix is not None and not isinstance(default_prefix, str):
+        raise TypeError(f"default_prefix must be a str or None, got {type(default_prefix).__name__}")
+    hosted_ref = pb.TileboxHostedBucketReference(
+        region=_parse_storage_region(region),
+        lifecycle_rules=_lifecycle_rules_to_message(lifecycle_rules) if lifecycle_rules is not None else None,
+    )
+    return pb.CreateStorageLocationRequest(
+        name=resolved_name,
+        slug=validated_slug,
+        reference=pb.StorageLocationReference(
+            type=pb.StorageType.TILEBOX_HOSTED,
+            default_prefix=default_prefix,
+            tilebox_hosted_bucket=hosted_ref,
+        ),
+    )
+
+
+def _build_update_location_request(
+    location: str | StorageLocation,
+    *,
+    name: str | None = None,
+    default_prefix: str | None = None,
+    lifecycle_rules: Sequence[LifecycleRuleLike] | None = None,
+) -> pb.UpdateStorageLocationRequest:
+    slug = _location_slug(location)
+    if name is None and default_prefix is None and lifecycle_rules is None:
+        raise ValueError("At least one of name, default_prefix, or lifecycle_rules must be provided.")
+    validated_name = _validate_name(name) if name is not None else None
+    if default_prefix is not None and not isinstance(default_prefix, str):
+        raise TypeError(f"default_prefix must be a str or None, got {type(default_prefix).__name__}")
+
+    reference: pb.StorageLocationReference | None = None
+    if default_prefix is not None or lifecycle_rules is not None:
+        reference = pb.StorageLocationReference(
+            type=pb.StorageType.TILEBOX_HOSTED,
+            default_prefix=default_prefix,
+            tilebox_hosted_bucket=pb.TileboxHostedBucketReference(
+                lifecycle_rules=_lifecycle_rules_to_message(lifecycle_rules) if lifecycle_rules is not None else None,
+            ),
+        )
+    return pb.UpdateStorageLocationRequest(slug=slug, name=validated_name, reference=reference)
+
+
+def _build_delete_location_request(location: str | StorageLocation) -> pb.DeleteStorageLocationRequest:
+    slug = _location_slug(location)
+    if slug == "default":
+        raise ValueError("The default storage location cannot be deleted.")
+    return pb.DeleteStorageLocationRequest(slug=slug)
+
+
+def _build_presigned_url_request(location: str | UUID, key: str) -> pb.CreateStorageObjectURLRequest:
+    if isinstance(location, UUID):
+        return pb.CreateStorageObjectURLRequest(
+            id=must_uuid_to_uuid_message(location),
+            object_key=key,
+            download=False,
+        )
+    return pb.CreateStorageObjectURLRequest(
+        slug=validate_slug(location),
+        object_key=key,
+        download=False,
+    )
 
 
 @dataclass(frozen=True, slots=True)

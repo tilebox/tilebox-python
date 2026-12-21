@@ -26,6 +26,8 @@ from tilebox.storage.proto.workflows.v1.storage_location_connect import (
 # The API permits a UUID-shaped slug. Only a UUID object selects the ID field.
 _ID = UUID("a43ffe65-39e9-47ec-b9d6-74eaa2d85b76")
 _MANAGED_ID = UUID("65b64156-7e3f-43b4-9833-b527e17415f0")
+_HOSTED_ID = UUID("91a8540e-c3f5-4c87-9e6a-f88f2740a6d1")
+_DEFAULT_ID = UUID("01900000-0000-7000-8000-000000000001")
 
 
 @pytest.fixture
@@ -125,6 +127,8 @@ def location_service(  # noqa: C901 -- test RPC handlers
                     access.StorageAccessPermission.READ_WRITE,
                 }
                 name = "trigger"
+            elif request.slug == "default" and request.id is None:
+                name = "default"
             elif request.slug == str(_ID) and request.id is None:
                 assert request.access in {
                     access.StorageAccessPermission.READ,
@@ -140,12 +144,87 @@ def location_service(  # noqa: C901 -- test RPC handlers
                     access.StorageAccessPermission.READ_WRITE,
                 }
                 name = "trigger"
+            loc_id = _ID if name == "trigger" else (_DEFAULT_ID if name == "default" else UUID(int=17))
             return access.StorageAccessSession(
-                storage_location_id=must_uuid_to_uuid_message(_ID if name == "trigger" else UUID(int=17)),
+                storage_location_id=must_uuid_to_uuid_message(loc_id),
                 local=access.StorageLocalConnection(path=str(tmp_path / name)),
             )
 
-    for name in ("slug", "trigger"):
+        def create_storage_location(
+            self, request: locations.CreateStorageLocationRequest, _ctx: RequestContext, /
+        ) -> locations.StorageLocation:
+            requests.append(request)
+            assert request.reference is not None
+            assert request.reference.type == locations.StorageType.TILEBOX_HOSTED
+            hosted = request.reference.tilebox_hosted_bucket
+            assert hosted is not None
+            region = (
+                hosted.region
+                if hosted.region != locations.TileboxHostedStorageRegion.UNSPECIFIED
+                else locations.TileboxHostedStorageRegion.EU_CENTRAL
+            )
+            return locations.StorageLocation(
+                id=must_uuid_to_uuid_message(_HOSTED_ID),
+                slug=request.slug,
+                name=request.name,
+                reference=locations.StorageLocationReference(
+                    type=locations.StorageType.TILEBOX_HOSTED,
+                    default_prefix=request.reference.default_prefix,
+                    tilebox_hosted_bucket=locations.TileboxHostedBucketReference(
+                        bucket=f"tbx-test-{request.slug}",
+                        region=region,
+                        lifecycle_rules=hosted.lifecycle_rules,
+                    ),
+                ),
+            )
+
+        def update_storage_location(
+            self, request: locations.UpdateStorageLocationRequest, _ctx: RequestContext, /
+        ) -> locations.StorageLocation:
+            requests.append(request)
+            ref = request.reference
+            hosted = ref.tilebox_hosted_bucket if ref is not None else None
+            return locations.StorageLocation(
+                id=must_uuid_to_uuid_message(_HOSTED_ID),
+                slug=request.slug,
+                name=request.name if request.has_field("name") else "Existing Name",
+                reference=locations.StorageLocationReference(
+                    type=locations.StorageType.TILEBOX_HOSTED,
+                    default_prefix=ref.default_prefix if ref is not None and ref.has_field("default_prefix") else "",
+                    tilebox_hosted_bucket=locations.TileboxHostedBucketReference(
+                        bucket=f"tbx-test-{request.slug}",
+                        region=locations.TileboxHostedStorageRegion.EU_CENTRAL,
+                        lifecycle_rules=hosted.lifecycle_rules if hosted is not None else None,
+                    ),
+                ),
+            )
+
+        def delete_storage_location(
+            self, request: locations.DeleteStorageLocationRequest, _ctx: RequestContext, /
+        ) -> Empty:
+            requests.append(request)
+            return Empty()
+
+        def create_storage_object_url(
+            self, request: locations.CreateStorageObjectURLRequest, _ctx: RequestContext, /
+        ) -> locations.CreateStorageObjectURLResponse:
+            requests.append(request)
+            assert request.download is False
+            if request.has_field("slug") and request.slug == "anonymous":
+                return locations.CreateStorageObjectURLResponse(
+                    url=f"https://public.example.test/{request.object_key}",
+                )
+            if request.has_field("slug"):
+                target = request.slug
+            else:
+                assert request.id is not None
+                target = str(UUID(bytes=request.id.uuid))
+            return locations.CreateStorageObjectURLResponse(
+                url=f"https://signed.example.test/{target}/{request.object_key}?sig=ok",
+                expires_at=datetime_to_timestamp(datetime(2026, 12, 21, 12, 0, tzinfo=UTC)),
+            )
+
+    for name in ("slug", "trigger", "default"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "test.txt").write_text(name)
     with make_server("127.0.0.1", 0, StorageLocationServiceWSGIApplication(Service())) as server:
@@ -790,6 +869,34 @@ def test_tbx_uri_helpers_and_validation() -> None:
             ("", "TigrisBucketReference", {"bucket": "t"}),
         ),
         (
+            locations.StorageLocationReference(
+                type=locations.StorageType.TILEBOX_HOSTED,
+                default_prefix="outputs/",
+                tilebox_hosted_bucket=locations.TileboxHostedBucketReference(
+                    bucket="tbx-prod-xyz",
+                    region=locations.TileboxHostedStorageRegion.US_WEST,
+                    lifecycle_rules=locations.TileboxHostedLifecycleRules(
+                        rules=[
+                            locations.TileboxHostedLifecycleRule(prefix="cache/", expiration_days=7),
+                            locations.TileboxHostedLifecycleRule(prefix="", expiration_days=90),
+                        ]
+                    ),
+                ),
+            ),
+            (
+                "outputs/",
+                "TileboxHostedBucketReference",
+                {
+                    "bucket": "tbx-prod-xyz",
+                    "region": "us-west",
+                    "lifecycle_rules": (
+                        {"prefix": "cache/", "expiration_days": 7},
+                        {"prefix": "", "expiration_days": 90},
+                    ),
+                },
+            ),
+        ),
+        (
             locations.StorageLocationReference(type=locations.StorageType.UNSPECIFIED),
             ("", None, None),
         ),
@@ -819,3 +926,217 @@ def test_storage_location_converts_reference_dataclasses(
         assert parsed.reference is not None
         assert type(parsed.reference).__name__ == ref_name
         assert asdict(parsed.reference) == fields
+
+
+def test_storage_location_parses_hosted_stats_and_unspecified_region() -> None:
+    from tilebox.storage import StorageLocation, StorageLocationStats, TileboxHostedBucketReference  # noqa: PLC0415
+
+    synced = datetime(2026, 12, 21, 9, 30, tzinfo=UTC)
+    parsed = StorageLocation.from_message(
+        locations.StorageLocation(
+            id=must_uuid_to_uuid_message(_HOSTED_ID),
+            slug="default",
+            name="Default",
+            reference=locations.StorageLocationReference(
+                type=locations.StorageType.TILEBOX_HOSTED,
+                tilebox_hosted_bucket=locations.TileboxHostedBucketReference(
+                    bucket="tbx-prod-default",
+                    region=locations.TileboxHostedStorageRegion.UNSPECIFIED,
+                ),
+            ),
+            stats=locations.StorageLocationStats(
+                size_bytes=123_456,
+                object_count=42,
+                synced_at=datetime_to_timestamp(synced),
+            ),
+        )
+    )
+    assert parsed.reference == TileboxHostedBucketReference(bucket="tbx-prod-default", region=None, lifecycle_rules=())
+    assert parsed.stats == StorageLocationStats(size_bytes=123_456, object_count=42, synced_at=synced)
+
+
+@pytest.mark.asyncio
+async def test_default_property_and_presigned_urls(location_service: list[object]) -> None:
+    from tilebox.storage import PresignedURL  # noqa: PLC0415
+
+    client = Client(transport="http1")
+    aio = AsyncClient(transport="http1")
+
+    # Accessing .default is lazy and makes no RPCs.
+    default_sync = client.default
+    default_async = aio.default
+    assert default_sync.location == "default"
+    assert default_async.location == "default"
+    assert location_service == []
+
+    assert default_sync.read_bytes("test.txt") == b"default"
+    assert await default_async.read_bytes("test.txt") == b"default"
+
+    expected_expiry = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+    assert client.create_presigned_url("tbx://default/out/ndvi.tif") == PresignedURL(
+        url="https://signed.example.test/default/out/ndvi.tif?sig=ok",
+        expires_at=expected_expiry,
+    )
+    assert client.default.dir("out").create_presigned_url("ndvi.tif") == PresignedURL(
+        url="https://signed.example.test/default/out/ndvi.tif?sig=ok",
+        expires_at=expected_expiry,
+    )
+    assert client[_ID].create_presigned_url("scene.tif") == PresignedURL(
+        url=f"https://signed.example.test/{_ID}/scene.tif?sig=ok",
+        expires_at=expected_expiry,
+    )
+    assert client.create_presigned_url("tbx://anonymous/public.tif") == PresignedURL(
+        url="https://public.example.test/public.tif",
+        expires_at=None,
+    )
+    assert await aio.create_presigned_url("tbx://default/out/ndvi.tif") == PresignedURL(
+        url="https://signed.example.test/default/out/ndvi.tif?sig=ok",
+        expires_at=expected_expiry,
+    )
+    assert await aio[_ID].dir("sub").create_presigned_url("scene.tif") == PresignedURL(
+        url=f"https://signed.example.test/{_ID}/sub/scene.tif?sig=ok",
+        expires_at=expected_expiry,
+    )
+
+
+@pytest.mark.asyncio
+async def test_hosted_location_create_sync_and_async(location_service: list[object]) -> None:
+    from tilebox.storage import LifecycleRule, StorageRegion, TileboxHostedBucketReference  # noqa: PLC0415
+
+    client = Client(transport="http1")
+    aio = AsyncClient(transport="http1")
+
+    # Minimal create: slug defaults name and uses server default region.
+    minimal = client.create_location("scratch")
+    assert minimal.slug == "scratch"
+    assert minimal.name == "scratch"
+    assert minimal.reference == TileboxHostedBucketReference(
+        bucket="tbx-test-scratch",
+        region=StorageRegion.EU_CENTRAL,
+        lifecycle_rules=(),
+    )
+    assert minimal.reference.region == "eu-central"
+    req_minimal = location_service[-1]
+    assert isinstance(req_minimal, locations.CreateStorageLocationRequest)
+    assert req_minimal.slug == "scratch"
+    assert req_minimal.name == "scratch"
+    assert req_minimal.reference is not None
+    assert not req_minimal.reference.has_field("default_prefix")
+    assert req_minimal.reference.tilebox_hosted_bucket is not None
+    assert req_minimal.reference.tilebox_hosted_bucket.region == locations.TileboxHostedStorageRegion.UNSPECIFIED
+    assert req_minimal.reference.tilebox_hosted_bucket.lifecycle_rules is None
+
+    # Full create with string region and mixed LifecycleRule + dict (including omitted prefix).
+    full = await aio.create_location(
+        "results",
+        name="Processing Results",
+        region="us-east",
+        default_prefix="runs/",
+        lifecycle_rules=[
+            {"prefix": "tmp/", "expiration_days": 7},
+            LifecycleRule("cache/", 14),
+            {"expiration_days": 365},
+        ],
+    )
+    assert full.name == "Processing Results"
+    assert full.default_prefix == "runs/"
+    assert full.reference == TileboxHostedBucketReference(
+        bucket="tbx-test-results",
+        region=StorageRegion.US_EAST,
+        lifecycle_rules=(
+            LifecycleRule("tmp/", 7),
+            LifecycleRule("cache/", 14),
+            LifecycleRule("", 365),
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_hosted_location_update_and_delete(location_service: list[object]) -> None:
+    from tilebox.storage import StorageLocation, TileboxHostedBucketReference  # noqa: PLC0415
+
+    client = Client(transport="http1")
+    aio = AsyncClient(transport="http1")
+    created = client.create_location("results", name="Processing Results")
+
+    # Rename-only update omits reference so it works on any location type.
+    renamed = client.update_location(created, name="Renamed Results")
+    assert renamed.name == "Renamed Results"
+    req_rename = location_service[-1]
+    assert isinstance(req_rename, locations.UpdateStorageLocationRequest)
+    assert req_rename.slug == "results"
+    assert req_rename.name == "Renamed Results"
+    assert req_rename.reference is None
+
+    # Explicit clear of default_prefix ("") and lifecycle_rules ([]).
+    cleared = await aio.update_location("results", default_prefix="", lifecycle_rules=[])
+    assert cleared.default_prefix == ""
+    assert isinstance(cleared.reference, TileboxHostedBucketReference)
+    assert cleared.reference.lifecycle_rules == ()
+    req_clear = location_service[-1]
+    assert isinstance(req_clear, locations.UpdateStorageLocationRequest)
+    assert not req_clear.has_field("name")
+    assert req_clear.reference is not None
+    assert req_clear.reference.has_field("default_prefix")
+    assert req_clear.reference.default_prefix == ""
+    assert req_clear.reference.tilebox_hosted_bucket is not None
+    assert req_clear.reference.tilebox_hosted_bucket.lifecycle_rules == locations.TileboxHostedLifecycleRules(rules=[])
+
+    # Delete evicts cached stores for the deleted location (both slug-keyed and UUID-keyed).
+    client["trigger-bucket"].open_obstore(write=False)
+    session_calls_before = sum(isinstance(r, access.CreateStorageAccessSessionRequest) for r in location_service)
+    client.delete_location("trigger-bucket")
+    assert isinstance(location_service[-1], locations.DeleteStorageLocationRequest)
+    assert location_service[-1].slug == "trigger-bucket"
+    client["trigger-bucket"].open_obstore(write=False)
+    session_calls_after = sum(isinstance(r, access.CreateStorageAccessSessionRequest) for r in location_service)
+    assert session_calls_after == session_calls_before + 1
+
+    client[_ID].open_obstore(write=False)
+    uuid_calls_before = sum(isinstance(r, access.CreateStorageAccessSessionRequest) for r in location_service)
+    client.delete_location(StorageLocation(id=_ID, slug="trigger-by-uuid", name="Trigger", reference=None))
+    client[_ID].open_obstore(write=False)
+    uuid_calls_after = sum(isinstance(r, access.CreateStorageAccessSessionRequest) for r in location_service)
+    assert uuid_calls_after == uuid_calls_before + 1
+
+    await aio.delete_location(created)
+    assert isinstance(location_service[-1], locations.DeleteStorageLocationRequest)
+    assert location_service[-1].slug == "results"
+
+
+def test_hosted_location_crud_validation() -> None:
+    client = Client(transport="http1")
+
+    with pytest.raises(ValueError, match="reserved"):
+        client.create_location("default")
+    with pytest.raises(ValueError, match="slug"):
+        client.create_location("bad slug")
+    with pytest.raises(ValueError, match="non-empty"):
+        client.create_location("results", name="")
+    with pytest.raises(ValueError, match="non-empty"):
+        client.create_location("results", name="   ")
+    with pytest.raises(TypeError, match="str"):
+        client.create_location("results", name=123)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="Unknown storage region"):
+        client.create_location("results", region="mars-1")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="Unknown lifecycle rule"):
+        client.create_location(
+            "results",
+            lifecycle_rules=[{"prefix": "tmp/", "days": 7}],  # ty: ignore[invalid-argument-type, missing-typed-dict-key, unknown-typed-dict-constructor-key]
+        )
+    with pytest.raises(ValueError, match="expiration_days"):
+        client.create_location(
+            "results",
+            lifecycle_rules=[{"prefix": "tmp/"}],  # ty: ignore[invalid-argument-type, missing-typed-dict-key]
+        )
+    with pytest.raises(ValueError, match="at least 1"):
+        client.create_location("results", lifecycle_rules=[{"prefix": "tmp/", "expiration_days": 0}])
+    with pytest.raises(TypeError, match="int"):
+        client.create_location("results", lifecycle_rules=[{"prefix": "tmp/", "expiration_days": True}])
+
+    with pytest.raises(ValueError, match="At least one"):
+        client.update_location("results")
+    with pytest.raises(ValueError, match="non-empty"):
+        client.update_location("results", name="")
+    with pytest.raises(ValueError, match="cannot be deleted"):
+        client.delete_location("default")

@@ -3,7 +3,14 @@ from copy import copy
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from tilebox.workflows.cache import Cache, CacheLike, JobCache, _normalize_caches
+from tilebox.workflows.cache import (
+    _DEFAULT_HOSTED_CACHE,
+    _UNSET,
+    Cache,
+    CacheLike,
+    JobCache,
+    _normalize_caches,
+)
 from tilebox.workflows.data import RunnerContext, UnboundTaskIdentifier
 from tilebox.workflows.task import Task, TaskMeta
 
@@ -23,7 +30,8 @@ class Runner:
     Args:
         tasks: Initial `Task` subclasses to validate and register.
         cache: Default job cache (`Cache(...)`, `"tbx://<slug>[/<prefix>]"` URI, storage location UUID, local `Path`, or
-            `obstore` store). Mutually exclusive with `caches`. Legacy `JobCache` is deprecated.
+            `obstore` store). Defaults lazily to `"tbx://default/cache"` when both `cache` and `caches` are omitted;
+            pass `None` to disable the default cache. Mutually exclusive with `caches`. Legacy `JobCache` is deprecated.
         caches: Named job caches keyed by cache name. Mutually exclusive with `cache`.
         context: Custom `RunnerContext` subclass instantiated once per connected runner.
 
@@ -36,11 +44,17 @@ class Runner:
         self,
         *,
         tasks: list[type[Task]] | None = None,
-        cache: CacheLike | JobCache | None = None,
+        cache: CacheLike | JobCache | None = _UNSET,
         caches: Mapping[str, CacheLike] | None = None,
         context: type[RunnerContext] | None = None,
     ) -> None:
-        self._caches, self._legacy_cache = _normalize_caches(cache=cache, caches=caches)
+        if cache is _UNSET and caches is None:
+            resolved_cache: CacheLike | JobCache | None = _DEFAULT_HOSTED_CACHE
+        elif cache is _UNSET:
+            resolved_cache = None
+        else:
+            resolved_cache = cache
+        self._caches, self._legacy_cache = _normalize_caches(cache=resolved_cache, caches=caches)
         self.context = context
         self._tasks_by_identifier: dict[UnboundTaskIdentifier, type[Task]] = {}
 

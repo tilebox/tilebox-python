@@ -256,10 +256,8 @@ async def test_native_async_sign_awaits_renewal() -> None:
         "region",
         "force_path_style",
         "requester_pays",
-        "static",
         "credential_mode",
         "storage_location_id",
-        "no-token",
         "rpc-error",
         "provider",
     ],
@@ -273,10 +271,6 @@ def test_rejected_refresh_cannot_use_seed_or_ambient_credentials(change: str, mo
         setattr(grant.s3, change, "other")
     elif change in {"force_path_style", "requester_pays"}:
         setattr(grant.s3, change, True)
-    elif change == "no-token":
-        grant.s3.session_token = ""
-    elif change == "static":
-        grant = _s3("static", None)
     elif change == "credential_mode":
         grant.s3.credential_mode = Mode.CLIENT_MANAGED
     elif change == "storage_location_id":
@@ -289,6 +283,46 @@ def test_rejected_refresh_cannot_use_seed_or_ambient_credentials(change: str, mo
     assert "X-Amz-Credential=expired%2F" in obstore.sign(store, "GET", "key", timedelta(seconds=1))
     with pytest.raises(UnauthenticatedError):
         obstore.sign(store, "GET", "key", timedelta(seconds=1))
+    renew.assert_called_once_with()
+
+
+def test_expiring_tokenless_hosted_s3_session_renews_cleanly() -> None:
+    """Tilebox-hosted buckets return expiring S3 keys without a session_token."""
+    seed = access.StorageAccessSession(
+        storage_location_id=_ID,
+        expires_at=datetime_to_timestamp(datetime.now(UTC) + timedelta(seconds=-1)),
+        s3=access.StorageS3Connection(
+            credential_mode=Mode.TILEBOX_MANAGED,
+            endpoint="https://t3.storage.dev",
+            bucket="tbx-prod-abc123",
+            region="auto",
+            access_key_id="hosted-ak-1",
+            secret_access_key="hosted-sk-1",
+            session_token="",
+        ),
+    )
+    refreshed = access.StorageAccessSession(
+        storage_location_id=_ID,
+        expires_at=datetime_to_timestamp(datetime.now(UTC) + timedelta(hours=1)),
+        s3=access.StorageS3Connection(
+            credential_mode=Mode.TILEBOX_MANAGED,
+            endpoint="https://t3.storage.dev",
+            bucket="tbx-prod-abc123",
+            region="auto",
+            access_key_id="hosted-ak-2",
+            secret_access_key="hosted-sk-2",
+            session_token="",
+        ),
+    )
+    renew = Mock(return_value=refreshed)
+    store = session_store(seed, renew)
+    assert isinstance(store, S3Store)
+    first_url = obstore.sign(store, "GET", "key", timedelta(seconds=60))
+    assert "X-Amz-Credential=hosted-ak-1%2F" in first_url
+    assert "X-Amz-Security-Token" not in first_url
+    second_url = obstore.sign(store, "GET", "key", timedelta(seconds=60))
+    assert "X-Amz-Credential=hosted-ak-2%2F" in second_url
+    assert "X-Amz-Security-Token" not in second_url
     renew.assert_called_once_with()
 
 
@@ -313,6 +347,20 @@ def test_gcs_and_azure_grants_are_bound_to_seed_target(monkeypatch: pytest.Monke
     assert store.credential_provider() == {"expires_at": expires, "token": "bearer"}
     with pytest.raises(ValueError, match="changed storage target"):
         store.credential_provider()
+    # Non-expiring managed GCS token is accepted as static credentials.
+    static_gcs = session_store(
+        access.StorageAccessSession(
+            storage_location_id=_ID,
+            gcs=access.StorageGCSConnection(
+                bucket="images", access_token="static-bearer", credential_mode=Mode.TILEBOX_MANAGED
+            ),
+        ),
+        lambda: renewed,
+    )
+    assert isinstance(static_gcs, GCSStore)
+    assert static_gcs.credential_provider is not None
+    assert static_gcs.credential_provider() == {"expires_at": None, "token": "static-bearer"}
+
     azure = access.StorageAccessSession(
         storage_location_id=_ID,
         expires_at=gcs.expires_at,
@@ -331,10 +379,7 @@ def test_gcs_and_azure_grants_are_bound_to_seed_target(monkeypatch: pytest.Monke
     assert az.credential_provider() == {"sas_token": "sig=s%2Fb&sp=r", "expires_at": expires}
     assert azure.azure is not None
     azure.azure.sas_token = "sig=fresh&sp=rw"  # noqa: S105
-    with pytest.raises(ValueError, match="changed storage target"):
-        az.credential_provider()
-    azure.azure.sas_token = "sig=fresh&sp=r"  # noqa: S105
-    assert az.credential_provider() == {"sas_token": "sig=fresh&sp=r", "expires_at": expires}
+    assert az.credential_provider() == {"sas_token": "sig=fresh&sp=rw", "expires_at": expires}
     azure.azure.container = "other"
     with pytest.raises(ValueError, match="changed storage target"):
         az.credential_provider()

@@ -27,6 +27,8 @@ def translate_connect_error(error: ConnectError, method_name: str = "") -> Tileb
             return NotFoundError(message)
         case Code.INVALID_ARGUMENT:
             return ArgumentError(message)
+        case Code.FAILED_PRECONDITION:
+            return InvalidRequestError(message)
         case Code.UNAUTHENTICATED:
             return AuthenticationError(f"Unauthenticated: {message}")
         case Code.PERMISSION_DENIED:

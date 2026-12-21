@@ -788,7 +788,8 @@ class CreateStorageAccessSessionRequest(Message[_CreateStorageAccessSessionReque
             optional string slug = 2;
             ```
         access:
-            Omit to use the configured delegated permissions. Explicit read-write requires allow_write.
+            Omit to use the configured delegated permissions (read-write for Tilebox-hosted buckets).
+            Explicit read-write requires allow_write on delegated locations.
             Static keys, client-managed credentials, anonymous access, and local paths retain their existing permissions.
 
             ```proto

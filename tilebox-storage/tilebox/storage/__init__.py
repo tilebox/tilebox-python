@@ -13,13 +13,22 @@ if TYPE_CHECKING:
         AWSS3BucketReference,
         AzureBlobReference,
         GCSBucketReference,
+        LifecycleRule,
+        LifecycleRuleDict,
+        LifecycleRuleLike,
         LocalReference,
+        PresignedURL,
         R2BucketReference,
         S3CompatibleBucketReference,
         StorageLocation,
         StorageLocationReference,
+        StorageLocationStats,
+        StorageRegion,
+        StorageRegionLike,
+        StorageRegionLiteral,
         StorageSubscriptionEvent,
         TigrisBucketReference,
+        TileboxHostedBucketReference,
         TriggeredJob,
     )
     from tilebox.storage.events import StorageEventType
@@ -35,17 +44,26 @@ __all__ = [
     "Client",
     "CopernicusStorageClient",
     "GCSBucketReference",
+    "LifecycleRule",
+    "LifecycleRuleDict",
+    "LifecycleRuleLike",
     "LocalFileSystemStorageClient",
     "LocalReference",
     "LocationStorage",
+    "PresignedURL",
     "R2BucketReference",
     "ResolvedAsset",
     "S3CompatibleBucketReference",
     "StorageEventType",
     "StorageLocation",
     "StorageLocationReference",
+    "StorageLocationStats",
+    "StorageRegion",
+    "StorageRegionLike",
+    "StorageRegionLiteral",
     "StorageSubscriptionEvent",
     "TigrisBucketReference",
+    "TileboxHostedBucketReference",
     "TriggeredJob",
     "USGSLandsatStorageClient",
     "UmbraStorageClient",
@@ -69,13 +87,22 @@ def __getattr__(name: str) -> Any:
             "AWSS3BucketReference"
             | "AzureBlobReference"
             | "GCSBucketReference"
+            | "LifecycleRule"
+            | "LifecycleRuleDict"
+            | "LifecycleRuleLike"
             | "LocalReference"
+            | "PresignedURL"
             | "R2BucketReference"
             | "S3CompatibleBucketReference"
             | "StorageLocation"
             | "StorageLocationReference"
+            | "StorageLocationStats"
+            | "StorageRegion"
+            | "StorageRegionLike"
+            | "StorageRegionLiteral"
             | "StorageSubscriptionEvent"
             | "TigrisBucketReference"
+            | "TileboxHostedBucketReference"
             | "TriggeredJob"
         ):
             module = "tilebox.storage.data"

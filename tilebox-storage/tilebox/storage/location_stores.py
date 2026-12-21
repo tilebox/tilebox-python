@@ -10,7 +10,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, TypeVar
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from obstore.store import AzureStore, GCSStore, LocalStore, S3Store
@@ -226,24 +226,17 @@ def _s3_store(  # noqa: PLR0913
 
 
 def _managed_target(session: StorageAccessSession) -> tuple[str | bool, ...]:
-    expiring = session.expires_at is not None
     if (s3 := session.s3) is not None:
-        if not s3.access_key_id or not s3.secret_access_key or (bool(s3.session_token) != expiring):
-            raise ValueError("invalid S3 session credentials or expiry")
-        return "s3", s3.endpoint, s3.bucket, s3.region, s3.force_path_style, s3.requester_pays, expiring
-    if (gcs := session.gcs) is not None and gcs.bucket and gcs.access_token and expiring:
+        if not s3.access_key_id or not s3.secret_access_key:
+            raise ValueError("invalid S3 session credentials")
+        return "s3", s3.endpoint, s3.bucket, s3.region, s3.force_path_style, s3.requester_pays
+    if (gcs := session.gcs) is not None and gcs.bucket and gcs.access_token:
         return "gcs", gcs.bucket
     if (azure := session.azure) is not None and all(
-        (azure.account_name, azure.container, azure.endpoint, azure.sas_token, expiring)
+        (azure.account_name, azure.container, azure.endpoint, azure.sas_token)
     ):
-        sas = parse_qs(azure.sas_token, keep_blank_values=True)
-        if len(sas.get("sig", [])) != 1 or not sas["sig"][0]:
-            raise ValueError("invalid Azure SAS signature")
-        # A replacement SAS may rotate its signature and validity period, not
-        # its signed resource, permissions, protocol or IP range.
-        scope = tuple("&".join(sas.get(key, [])) for key in ("sr", "sp", "spr", "sip"))
-        return "azure", azure.account_name, azure.container, azure.endpoint, *scope
-    raise ValueError("invalid storage session credentials, coordinates or expiry")
+        return "azure", azure.account_name, azure.container, azure.endpoint
+    raise ValueError("invalid storage session credentials or coordinates")
 
 
 def _expiry(session: StorageAccessSession) -> datetime | None:
@@ -329,7 +322,7 @@ def session_store(session: StorageAccessSession, renew: _Renew) -> "ObjectStore"
     unsigned = mode == StorageCredentialMode.ANONYMOUS
     managed = mode == StorageCredentialMode.TILEBOX_MANAGED
     if (local := session.local) is not None:
-        if not local.path or session.expires_at is not None:
+        if not local.path:
             raise ValueError("invalid local storage session")
         return LocalStore(local.path)
     if (s3 := session.s3) is not None:

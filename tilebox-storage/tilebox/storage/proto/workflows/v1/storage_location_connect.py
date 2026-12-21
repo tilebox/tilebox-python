@@ -21,7 +21,7 @@ from protobuf import DescService
 from protobuf.wkt.google.protobuf.empty_pb import Empty
 from tilebox.storage.proto.workflows.v1 import storage_location_pb
 from tilebox.storage.proto.workflows.v1.storage_access_pb import CreateStorageAccessSessionRequest, StorageAccessSession
-from tilebox.storage.proto.workflows.v1.storage_location_pb import CreateStorageLocationRequest, CreateStorageSubscriptionRequest, DeleteStorageLocationRequest, GetStorageLocationRequest, ListStorageObjectsRequest, ListStorageObjectsResponse, ListStorageSubscriptionEventsRequest, ListStorageSubscriptionsRequest, NotifyObjectCreatedRequest, StorageLocation, StorageLocations, StorageSubscription, StorageSubscriptionEvents, StorageSubscriptions, TestStorageAccessRequest, TestStorageAccessResponse, UpdateStorageLocationRequest
+from tilebox.storage.proto.workflows.v1.storage_location_pb import CreateStorageLocationRequest, CreateStorageObjectURLRequest, CreateStorageObjectURLResponse, CreateStorageSubscriptionRequest, CreateStorageUploadURLsRequest, CreateStorageUploadURLsResponse, DeleteStorageLocationRequest, DeleteStorageObjectsRequest, DeleteStorageObjectsResponse, GetStorageLocationRequest, ListStorageObjectsRequest, ListStorageObjectsResponse, ListStorageSubscriptionEventsRequest, ListStorageSubscriptionsRequest, NotifyObjectCreatedRequest, StorageLocation, StorageLocations, StorageSubscription, StorageSubscriptionEvents, StorageSubscriptions, TestStorageAccessRequest, TestStorageAccessResponse, UpdateStorageLocationRequest
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Iterable, Mapping
@@ -35,6 +35,10 @@ if TYPE_CHECKING:
 class StorageLocationService(Protocol):
     """
     StorageLocationService manages storage locations, object access, and notifications.
+    Each organization has a reserved "default" slug backed by a Tilebox-hosted bucket that is provisioned on demand
+    the first time it is referenced by slug (for example via GetStorageLocation, UpdateStorageLocation,
+    CreateStorageAccessSession, ListStorageObjects, CreateStorageObjectURL, CreateStorageUploadURLs, or CreateAutomation).
+    ListStorageLocations and DeleteStorageLocation do not trigger provisioning.
     """
     async def list_storage_locations(self, request: Empty, ctx: RequestContext[Empty, StorageLocations], /) -> StorageLocations:
         """
@@ -50,19 +54,21 @@ class StorageLocationService(Protocol):
 
     async def create_storage_location(self, request: CreateStorageLocationRequest, ctx: RequestContext[CreateStorageLocationRequest, StorageLocation], /) -> StorageLocation:
         """
-        CreateStorageLocation registers an existing resource with optional object access.
+        CreateStorageLocation registers an existing resource with optional object access, or provisions a Tilebox-hosted bucket.
         """
         raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
 
     async def update_storage_location(self, request: UpdateStorageLocationRequest, ctx: RequestContext[UpdateStorageLocationRequest, StorageLocation], /) -> StorageLocation:
         """
-        UpdateStorageLocation changes the name or access settings. Access changes require ownership.
+        UpdateStorageLocation changes the name or reference settings. Reference changes require ownership.
         """
         raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
 
     async def delete_storage_location(self, request: DeleteStorageLocationRequest, ctx: RequestContext[DeleteStorageLocationRequest, Empty], /) -> Empty:
         """
-        DeleteStorageLocation removes the location and its subscriptions from Tilebox without deleting cloud resources.
+        DeleteStorageLocation removes the location and its subscriptions from Tilebox.
+        Customer-owned cloud resources are never deleted; Tilebox-hosted buckets and their contents are deleted.
+        The default hosted location cannot be deleted.
         """
         raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
 
@@ -73,6 +79,7 @@ class StorageLocationService(Protocol):
         Without either object, the read check is skipped.
         Saved locations require read permission; drafts require creation access.
         Server tests require public HTTPS endpoints on port 443. Local and client-managed access cannot be tested.
+        Unsaved Tilebox-hosted drafts are rejected; saved Tilebox-hosted locations return passing checks without probing.
         """
         raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
 
@@ -90,6 +97,30 @@ class StorageLocationService(Protocol):
         """
         ListStorageObjects lists bucket or container contents. Requires read permission on the location.
         Returns FAILED_PRECONDITION for absent or client-managed access, or local locations.
+        """
+        raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
+
+    async def create_storage_object_url(self, request: CreateStorageObjectURLRequest, ctx: RequestContext[CreateStorageObjectURLRequest, CreateStorageObjectURLResponse], /) -> CreateStorageObjectURLResponse:
+        """
+        CreateStorageObjectURL returns a short-lived read-only HTTPS GET URL for one object.
+        Requires read permission on the location.
+        Returns FAILED_PRECONDITION for absent or client-managed access, or local locations.
+        """
+        raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
+
+    async def create_storage_upload_ur_ls(self, request: CreateStorageUploadURLsRequest, ctx: RequestContext[CreateStorageUploadURLsRequest, CreateStorageUploadURLsResponse], /) -> CreateStorageUploadURLsResponse:
+        """
+        CreateStorageUploadURLs returns short-lived presigned HTTPS PUT URLs for uploading a batch of objects.
+        Requires manage permission on the location and write-capable credentials (Tilebox-hosted, delegated with allow_write, or static_s3).
+        Returns FAILED_PRECONDITION for anonymous, client-managed, read-only, or local locations.
+        """
+        raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
+
+    async def delete_storage_objects(self, request: DeleteStorageObjectsRequest, ctx: RequestContext[DeleteStorageObjectsRequest, DeleteStorageObjectsResponse], /) -> DeleteStorageObjectsResponse:
+        """
+        DeleteStorageObjects deletes objects by explicit keys or in bounded batches under a folder prefix.
+        Requires manage permission on the location and write-capable credentials (Tilebox-hosted, delegated with allow_write, or static_s3).
+        Returns FAILED_PRECONDITION for anonymous, client-managed, read-only, or local locations.
         """
         raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
 
@@ -114,6 +145,7 @@ class StorageLocationService(Protocol):
     async def delete_storage_subscription(self, request: ID, ctx: RequestContext[ID, Empty], /) -> Empty:
         """
         DeleteStorageSubscription stops accepting notifications at its endpoint without deleting cloud resources.
+        Returns FAILED_PRECONDITION for STORAGE_SUBSCRIPTION_TYPE_TILEBOX_HOSTED, which is managed with its bucket.
         """
         raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
 
@@ -236,6 +268,39 @@ class StorageLocationServiceASGIApplication(ConnectASGIApplication[StorageLocati
                     ),
                     function=svc.list_storage_objects,
                 ),
+                "/workflows.v1.StorageLocationService/CreateStorageObjectURL": Endpoint.unary(
+                    method=MethodInfo(
+                        name="CreateStorageObjectURL",
+                        service_name="workflows.v1.StorageLocationService",
+                        input=CreateStorageObjectURLRequest,
+                        output=CreateStorageObjectURLResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                        stream_type=StreamType.UNARY,
+                    ),
+                    function=svc.create_storage_object_url,
+                ),
+                "/workflows.v1.StorageLocationService/CreateStorageUploadURLs": Endpoint.unary(
+                    method=MethodInfo(
+                        name="CreateStorageUploadURLs",
+                        service_name="workflows.v1.StorageLocationService",
+                        input=CreateStorageUploadURLsRequest,
+                        output=CreateStorageUploadURLsResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                        stream_type=StreamType.UNARY,
+                    ),
+                    function=svc.create_storage_upload_ur_ls,
+                ),
+                "/workflows.v1.StorageLocationService/DeleteStorageObjects": Endpoint.unary(
+                    method=MethodInfo(
+                        name="DeleteStorageObjects",
+                        service_name="workflows.v1.StorageLocationService",
+                        input=DeleteStorageObjectsRequest,
+                        output=DeleteStorageObjectsResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                        stream_type=StreamType.UNARY,
+                    ),
+                    function=svc.delete_storage_objects,
+                ),
                 "/workflows.v1.StorageLocationService/CreateStorageSubscription": Endpoint.unary(
                     method=MethodInfo(
                         name="CreateStorageSubscription",
@@ -318,6 +383,10 @@ class StorageLocationServiceASGIApplication(ConnectASGIApplication[StorageLocati
 class StorageLocationServiceClient(ConnectClient):
     """
     StorageLocationService manages storage locations, object access, and notifications.
+    Each organization has a reserved "default" slug backed by a Tilebox-hosted bucket that is provisioned on demand
+    the first time it is referenced by slug (for example via GetStorageLocation, UpdateStorageLocation,
+    CreateStorageAccessSession, ListStorageObjects, CreateStorageObjectURL, CreateStorageUploadURLs, or CreateAutomation).
+    ListStorageLocations and DeleteStorageLocation do not trigger provisioning.
     """
     async def list_storage_locations(
         self,
@@ -373,7 +442,7 @@ class StorageLocationServiceClient(ConnectClient):
         timeout_ms: int | None = None,
     ) -> StorageLocation:
         """
-        CreateStorageLocation registers an existing resource with optional object access.
+        CreateStorageLocation registers an existing resource with optional object access, or provisions a Tilebox-hosted bucket.
         """
         return await self.execute_unary(
             request=request,
@@ -396,7 +465,7 @@ class StorageLocationServiceClient(ConnectClient):
         timeout_ms: int | None = None,
     ) -> StorageLocation:
         """
-        UpdateStorageLocation changes the name or access settings. Access changes require ownership.
+        UpdateStorageLocation changes the name or reference settings. Reference changes require ownership.
         """
         return await self.execute_unary(
             request=request,
@@ -419,7 +488,9 @@ class StorageLocationServiceClient(ConnectClient):
         timeout_ms: int | None = None,
     ) -> Empty:
         """
-        DeleteStorageLocation removes the location and its subscriptions from Tilebox without deleting cloud resources.
+        DeleteStorageLocation removes the location and its subscriptions from Tilebox.
+        Customer-owned cloud resources are never deleted; Tilebox-hosted buckets and their contents are deleted.
+        The default hosted location cannot be deleted.
         """
         return await self.execute_unary(
             request=request,
@@ -447,6 +518,7 @@ class StorageLocationServiceClient(ConnectClient):
         Without either object, the read check is skipped.
         Saved locations require read permission; drafts require creation access.
         Server tests require public HTTPS endpoints on port 443. Local and client-managed access cannot be tested.
+        Unsaved Tilebox-hosted drafts are rejected; saved Tilebox-hosted locations return passing checks without probing.
         """
         return await self.execute_unary(
             request=request,
@@ -506,6 +578,81 @@ class StorageLocationServiceClient(ConnectClient):
                 service_name="workflows.v1.StorageLocationService",
                 input=ListStorageObjectsRequest,
                 output=ListStorageObjectsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+                stream_type=StreamType.UNARY,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    async def create_storage_object_url(
+        self,
+        request: CreateStorageObjectURLRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> CreateStorageObjectURLResponse:
+        """
+        CreateStorageObjectURL returns a short-lived read-only HTTPS GET URL for one object.
+        Requires read permission on the location.
+        Returns FAILED_PRECONDITION for absent or client-managed access, or local locations.
+        """
+        return await self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="CreateStorageObjectURL",
+                service_name="workflows.v1.StorageLocationService",
+                input=CreateStorageObjectURLRequest,
+                output=CreateStorageObjectURLResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+                stream_type=StreamType.UNARY,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    async def create_storage_upload_ur_ls(
+        self,
+        request: CreateStorageUploadURLsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> CreateStorageUploadURLsResponse:
+        """
+        CreateStorageUploadURLs returns short-lived presigned HTTPS PUT URLs for uploading a batch of objects.
+        Requires manage permission on the location and write-capable credentials (Tilebox-hosted, delegated with allow_write, or static_s3).
+        Returns FAILED_PRECONDITION for anonymous, client-managed, read-only, or local locations.
+        """
+        return await self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="CreateStorageUploadURLs",
+                service_name="workflows.v1.StorageLocationService",
+                input=CreateStorageUploadURLsRequest,
+                output=CreateStorageUploadURLsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+                stream_type=StreamType.UNARY,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    async def delete_storage_objects(
+        self,
+        request: DeleteStorageObjectsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> DeleteStorageObjectsResponse:
+        """
+        DeleteStorageObjects deletes objects by explicit keys or in bounded batches under a folder prefix.
+        Requires manage permission on the location and write-capable credentials (Tilebox-hosted, delegated with allow_write, or static_s3).
+        Returns FAILED_PRECONDITION for anonymous, client-managed, read-only, or local locations.
+        """
+        return await self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="DeleteStorageObjects",
+                service_name="workflows.v1.StorageLocationService",
+                input=DeleteStorageObjectsRequest,
+                output=DeleteStorageObjectsResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
                 stream_type=StreamType.UNARY,
             ),
@@ -590,6 +737,7 @@ class StorageLocationServiceClient(ConnectClient):
     ) -> Empty:
         """
         DeleteStorageSubscription stops accepting notifications at its endpoint without deleting cloud resources.
+        Returns FAILED_PRECONDITION for STORAGE_SUBSCRIPTION_TYPE_TILEBOX_HOSTED, which is managed with its bucket.
         """
         return await self.execute_unary(
             request=request,
@@ -655,6 +803,10 @@ class StorageLocationServiceClient(ConnectClient):
 class StorageLocationServiceSync(Protocol):
     """
     StorageLocationService manages storage locations, object access, and notifications.
+    Each organization has a reserved "default" slug backed by a Tilebox-hosted bucket that is provisioned on demand
+    the first time it is referenced by slug (for example via GetStorageLocation, UpdateStorageLocation,
+    CreateStorageAccessSession, ListStorageObjects, CreateStorageObjectURL, CreateStorageUploadURLs, or CreateAutomation).
+    ListStorageLocations and DeleteStorageLocation do not trigger provisioning.
     """
     def list_storage_locations(self, request: Empty, ctx: RequestContext[Empty, StorageLocations], /) -> StorageLocations:
         """
@@ -670,19 +822,21 @@ class StorageLocationServiceSync(Protocol):
 
     def create_storage_location(self, request: CreateStorageLocationRequest, ctx: RequestContext[CreateStorageLocationRequest, StorageLocation], /) -> StorageLocation:
         """
-        CreateStorageLocation registers an existing resource with optional object access.
+        CreateStorageLocation registers an existing resource with optional object access, or provisions a Tilebox-hosted bucket.
         """
         raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
 
     def update_storage_location(self, request: UpdateStorageLocationRequest, ctx: RequestContext[UpdateStorageLocationRequest, StorageLocation], /) -> StorageLocation:
         """
-        UpdateStorageLocation changes the name or access settings. Access changes require ownership.
+        UpdateStorageLocation changes the name or reference settings. Reference changes require ownership.
         """
         raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
 
     def delete_storage_location(self, request: DeleteStorageLocationRequest, ctx: RequestContext[DeleteStorageLocationRequest, Empty], /) -> Empty:
         """
-        DeleteStorageLocation removes the location and its subscriptions from Tilebox without deleting cloud resources.
+        DeleteStorageLocation removes the location and its subscriptions from Tilebox.
+        Customer-owned cloud resources are never deleted; Tilebox-hosted buckets and their contents are deleted.
+        The default hosted location cannot be deleted.
         """
         raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
 
@@ -693,6 +847,7 @@ class StorageLocationServiceSync(Protocol):
         Without either object, the read check is skipped.
         Saved locations require read permission; drafts require creation access.
         Server tests require public HTTPS endpoints on port 443. Local and client-managed access cannot be tested.
+        Unsaved Tilebox-hosted drafts are rejected; saved Tilebox-hosted locations return passing checks without probing.
         """
         raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
 
@@ -710,6 +865,30 @@ class StorageLocationServiceSync(Protocol):
         """
         ListStorageObjects lists bucket or container contents. Requires read permission on the location.
         Returns FAILED_PRECONDITION for absent or client-managed access, or local locations.
+        """
+        raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
+
+    def create_storage_object_url(self, request: CreateStorageObjectURLRequest, ctx: RequestContext[CreateStorageObjectURLRequest, CreateStorageObjectURLResponse], /) -> CreateStorageObjectURLResponse:
+        """
+        CreateStorageObjectURL returns a short-lived read-only HTTPS GET URL for one object.
+        Requires read permission on the location.
+        Returns FAILED_PRECONDITION for absent or client-managed access, or local locations.
+        """
+        raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
+
+    def create_storage_upload_ur_ls(self, request: CreateStorageUploadURLsRequest, ctx: RequestContext[CreateStorageUploadURLsRequest, CreateStorageUploadURLsResponse], /) -> CreateStorageUploadURLsResponse:
+        """
+        CreateStorageUploadURLs returns short-lived presigned HTTPS PUT URLs for uploading a batch of objects.
+        Requires manage permission on the location and write-capable credentials (Tilebox-hosted, delegated with allow_write, or static_s3).
+        Returns FAILED_PRECONDITION for anonymous, client-managed, read-only, or local locations.
+        """
+        raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
+
+    def delete_storage_objects(self, request: DeleteStorageObjectsRequest, ctx: RequestContext[DeleteStorageObjectsRequest, DeleteStorageObjectsResponse], /) -> DeleteStorageObjectsResponse:
+        """
+        DeleteStorageObjects deletes objects by explicit keys or in bounded batches under a folder prefix.
+        Requires manage permission on the location and write-capable credentials (Tilebox-hosted, delegated with allow_write, or static_s3).
+        Returns FAILED_PRECONDITION for anonymous, client-managed, read-only, or local locations.
         """
         raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
 
@@ -734,6 +913,7 @@ class StorageLocationServiceSync(Protocol):
     def delete_storage_subscription(self, request: ID, ctx: RequestContext[ID, Empty], /) -> Empty:
         """
         DeleteStorageSubscription stops accepting notifications at its endpoint without deleting cloud resources.
+        Returns FAILED_PRECONDITION for STORAGE_SUBSCRIPTION_TYPE_TILEBOX_HOSTED, which is managed with its bucket.
         """
         raise ConnectError(Code.UNIMPLEMENTED, 'Not implemented')
 
@@ -854,6 +1034,39 @@ class StorageLocationServiceWSGIApplication(ConnectWSGIApplication):
                     ),
                     function=service.list_storage_objects,
                 ),
+                "/workflows.v1.StorageLocationService/CreateStorageObjectURL": EndpointSync.unary(
+                    method=MethodInfo(
+                        name="CreateStorageObjectURL",
+                        service_name="workflows.v1.StorageLocationService",
+                        input=CreateStorageObjectURLRequest,
+                        output=CreateStorageObjectURLResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                        stream_type=StreamType.UNARY,
+                    ),
+                    function=service.create_storage_object_url,
+                ),
+                "/workflows.v1.StorageLocationService/CreateStorageUploadURLs": EndpointSync.unary(
+                    method=MethodInfo(
+                        name="CreateStorageUploadURLs",
+                        service_name="workflows.v1.StorageLocationService",
+                        input=CreateStorageUploadURLsRequest,
+                        output=CreateStorageUploadURLsResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                        stream_type=StreamType.UNARY,
+                    ),
+                    function=service.create_storage_upload_ur_ls,
+                ),
+                "/workflows.v1.StorageLocationService/DeleteStorageObjects": EndpointSync.unary(
+                    method=MethodInfo(
+                        name="DeleteStorageObjects",
+                        service_name="workflows.v1.StorageLocationService",
+                        input=DeleteStorageObjectsRequest,
+                        output=DeleteStorageObjectsResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                        stream_type=StreamType.UNARY,
+                    ),
+                    function=service.delete_storage_objects,
+                ),
                 "/workflows.v1.StorageLocationService/CreateStorageSubscription": EndpointSync.unary(
                     method=MethodInfo(
                         name="CreateStorageSubscription",
@@ -936,6 +1149,10 @@ class StorageLocationServiceWSGIApplication(ConnectWSGIApplication):
 class StorageLocationServiceClientSync(ConnectClientSync):
     """
     StorageLocationService manages storage locations, object access, and notifications.
+    Each organization has a reserved "default" slug backed by a Tilebox-hosted bucket that is provisioned on demand
+    the first time it is referenced by slug (for example via GetStorageLocation, UpdateStorageLocation,
+    CreateStorageAccessSession, ListStorageObjects, CreateStorageObjectURL, CreateStorageUploadURLs, or CreateAutomation).
+    ListStorageLocations and DeleteStorageLocation do not trigger provisioning.
     """
     def list_storage_locations(
         self,
@@ -991,7 +1208,7 @@ class StorageLocationServiceClientSync(ConnectClientSync):
         timeout_ms: int | None = None,
     ) -> StorageLocation:
         """
-        CreateStorageLocation registers an existing resource with optional object access.
+        CreateStorageLocation registers an existing resource with optional object access, or provisions a Tilebox-hosted bucket.
         """
         return self.execute_unary(
             request=request,
@@ -1014,7 +1231,7 @@ class StorageLocationServiceClientSync(ConnectClientSync):
         timeout_ms: int | None = None,
     ) -> StorageLocation:
         """
-        UpdateStorageLocation changes the name or access settings. Access changes require ownership.
+        UpdateStorageLocation changes the name or reference settings. Reference changes require ownership.
         """
         return self.execute_unary(
             request=request,
@@ -1037,7 +1254,9 @@ class StorageLocationServiceClientSync(ConnectClientSync):
         timeout_ms: int | None = None,
     ) -> Empty:
         """
-        DeleteStorageLocation removes the location and its subscriptions from Tilebox without deleting cloud resources.
+        DeleteStorageLocation removes the location and its subscriptions from Tilebox.
+        Customer-owned cloud resources are never deleted; Tilebox-hosted buckets and their contents are deleted.
+        The default hosted location cannot be deleted.
         """
         return self.execute_unary(
             request=request,
@@ -1065,6 +1284,7 @@ class StorageLocationServiceClientSync(ConnectClientSync):
         Without either object, the read check is skipped.
         Saved locations require read permission; drafts require creation access.
         Server tests require public HTTPS endpoints on port 443. Local and client-managed access cannot be tested.
+        Unsaved Tilebox-hosted drafts are rejected; saved Tilebox-hosted locations return passing checks without probing.
         """
         return self.execute_unary(
             request=request,
@@ -1124,6 +1344,81 @@ class StorageLocationServiceClientSync(ConnectClientSync):
                 service_name="workflows.v1.StorageLocationService",
                 input=ListStorageObjectsRequest,
                 output=ListStorageObjectsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+                stream_type=StreamType.UNARY,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def create_storage_object_url(
+        self,
+        request: CreateStorageObjectURLRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> CreateStorageObjectURLResponse:
+        """
+        CreateStorageObjectURL returns a short-lived read-only HTTPS GET URL for one object.
+        Requires read permission on the location.
+        Returns FAILED_PRECONDITION for absent or client-managed access, or local locations.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="CreateStorageObjectURL",
+                service_name="workflows.v1.StorageLocationService",
+                input=CreateStorageObjectURLRequest,
+                output=CreateStorageObjectURLResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+                stream_type=StreamType.UNARY,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def create_storage_upload_ur_ls(
+        self,
+        request: CreateStorageUploadURLsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> CreateStorageUploadURLsResponse:
+        """
+        CreateStorageUploadURLs returns short-lived presigned HTTPS PUT URLs for uploading a batch of objects.
+        Requires manage permission on the location and write-capable credentials (Tilebox-hosted, delegated with allow_write, or static_s3).
+        Returns FAILED_PRECONDITION for anonymous, client-managed, read-only, or local locations.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="CreateStorageUploadURLs",
+                service_name="workflows.v1.StorageLocationService",
+                input=CreateStorageUploadURLsRequest,
+                output=CreateStorageUploadURLsResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+                stream_type=StreamType.UNARY,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+    def delete_storage_objects(
+        self,
+        request: DeleteStorageObjectsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> DeleteStorageObjectsResponse:
+        """
+        DeleteStorageObjects deletes objects by explicit keys or in bounded batches under a folder prefix.
+        Requires manage permission on the location and write-capable credentials (Tilebox-hosted, delegated with allow_write, or static_s3).
+        Returns FAILED_PRECONDITION for anonymous, client-managed, read-only, or local locations.
+        """
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="DeleteStorageObjects",
+                service_name="workflows.v1.StorageLocationService",
+                input=DeleteStorageObjectsRequest,
+                output=DeleteStorageObjectsResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
                 stream_type=StreamType.UNARY,
             ),
@@ -1208,6 +1503,7 @@ class StorageLocationServiceClientSync(ConnectClientSync):
     ) -> Empty:
         """
         DeleteStorageSubscription stops accepting notifications at its endpoint without deleting cloud resources.
+        Returns FAILED_PRECONDITION for STORAGE_SUBSCRIPTION_TYPE_TILEBOX_HOSTED, which is managed with its bucket.
         """
         return self.execute_unary(
             request=request,
