@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.72.0] - 2026-12-21
+
 ### Added
 
+- `tilebox-storage`: Added Tilebox-hosted storage support: `storage.default`, `create_location()`, `update_location()`,
+  `delete_location()`, `create_presigned_url()` (sync and async, scoped and unscoped), `TileboxHostedBucketReference`,
+  `StorageRegion`, `LifecycleRule`, `StorageLocationStats`, and `PresignedURL`. Access sessions now support expiring
+  tokenless S3 credentials.
 - `tilebox-storage`: Added `storage[location]` (`LocationStorage` and `AsyncLocationStorage`) with `.dir()`, `.uri()`,
   and prefix-scoped `open_obstore()`, plus `parse_tbx_uri()` and `tbx_uri()` helpers for `tbx://<slug>/<path>` URIs.
 - `tilebox-storage`: Added `window_from_slices()`, `geobox_overlap()`, `overlap_with_geobox()` (with
@@ -18,15 +24,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `tilebox-storage`: **Breaking:** Replaced `(location, path)` arguments on `Client` methods (`read_bytes`, `iter_bytes`,
-  `download`, `write_bytes`, `upload`, `open_obstore`, and async `open_geotiff`) with single `tbx://<slug>/<path>` URIs,
-  and renamed `locations()` / `location()` to `list_locations()` / `get_location_info()`. Index `storage[location]` for
-  bucket-relative paths; `write_bytes()` and `upload()` now return the written object's canonical `tbx://` URI string.
+  `download`, `write_bytes`, `upload`, `open_obstore`, and async `open_geotiff`) with a single `tbx://<slug>/<path>`
+  URI, and renamed `locations()` / `location()` to `list_locations()` / `get_location_info()`. Index `storage[location]`
+  for bucket-relative paths; `write_bytes()` and `upload()` now return the written object's canonical `tbx://` URI.
 - `tilebox-workflows`: **Breaking:** Replaced `StorageEventTask.once(storage_location, object_key, ...)` with
   `StorageEventTask.once(uri, event_type=...)` taking a single `tbx://<slug>/<path>` URI. `JobClient.submit()` and
   `TestRunner` resolve the location slug automatically.
 - `tilebox-workflows`: **Breaking:** `Runner(cache=...)` and `Cache(...)` now take `"tbx://<slug>[/<prefix>]"` URIs for
   string targets instead of bare storage location slugs, and `Cache.prefix` has been removed. Entries are written under
-  `<YYYYMMDD>/<job_id>/<name>/` directly beneath the target's path (pass `"tbx://<slug>/cache"` when sharing a bucket).
+  `<YYYYMMDD>/<job_id>/<name>/` directly beneath the target's path, and `Runner()` / `client.runner()` now default
+  lazily to `"tbx://default/cache"` when both `cache` and `caches` are omitted (pass `cache=None` to disable).
+
+### Fixed
+
+- `tilebox-core`: Mapped Connect `FAILED_PRECONDITION` errors to `InvalidRequestError` instead of `InternalServerError`.
 
 ## [0.71.0] - 2026-12-17
 
@@ -845,7 +856,8 @@ the first client that does not cache data (since it's already on the local file 
 - Released under the [MIT](https://opensource.org/license/mit) license.
 - Released packages: `tilebox-datasets`, `tilebox-workflows`, `tilebox-storage`, `tilebox-grpc`
 
-[Unreleased]: https://github.com/tilebox/tilebox-python/compare/v0.71.0...HEAD
+[Unreleased]: https://github.com/tilebox/tilebox-python/compare/v0.72.0...HEAD
+[0.72.0]: https://github.com/tilebox/tilebox-python/compare/v0.71.0...v0.72.0
 [0.71.0]: https://github.com/tilebox/tilebox-python/compare/v0.70.0...v0.71.0
 [0.70.0]: https://github.com/tilebox/tilebox-python/compare/v0.69.0...v0.70.0
 [0.69.0]: https://github.com/tilebox/tilebox-python/compare/v0.68.0...v0.69.0

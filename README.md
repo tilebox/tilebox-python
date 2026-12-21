@@ -25,96 +25,90 @@
   <a href="https://docs.tilebox.com/"><b>Documentation</b></a>
   |
   <a href="https://console.tilebox.com/"><b>Console</b></a>
-  |
-  <a href="https://examples.tilebox.com/"><b>Example Gallery</b></a>
 </p>
 
 # Tilebox Python
 
-Python library for [Tilebox](https://tilebox.com), a lightweight space data management and orchestration software - on ground and in orbit.
+Python SDKs for [Tilebox](https://tilebox.com): query and index geospatial catalogs, read and store imagery in hosted or connected buckets, and run observable workflows on your compute.
 
 ## Install
 
-Requires Python 3.11 or newer. Python 3.11 through 3.14 are supported and tested.
+Requires Python 3.11 through 3.14. Set `TILEBOX_API_KEY` from [console.tilebox.com](https://console.tilebox.com) or pass `token=` to any client.
 
 ```bash
 pip install tilebox
+# or with uv
+uv add tilebox
 ```
 
-> [!TIP]
-> For new projects we recommend using [uv](https://docs.astral.sh/uv/) - `uv add tilebox`. Additional installation options are available [in our docs](https://docs.tilebox.com/sdks/python/install).
+You can also install individual packages: `tilebox-datasets`, `tilebox-storage`, or `tilebox-workflows` (all share `tilebox-core`).
 
-## Documentation
+## Building blocks
 
-Documentation is available at [docs.tilebox.com](https://docs.tilebox.com).
+### Datasets
 
-The SDKs share types and native Connect RPC infrastructure in `tilebox-core`, installed
-automatically with datasets, workflows, and storage. Use `tilebox.query` for shared
-intervals and pagination, and `tilebox.errors` for SDK exceptions. Infrastructure under
-`_tilebox` is private. Core and workflows do not require the datasets scientific stack.
-
-## Getting started
-
-### Tilebox Datasets
-
-Structured and high-performance satellite metadata storage, indexing and querying. [See documentation](https://docs.tilebox.com/datasets/introduction)
+Query open Earth observation catalogs or index your own spatio-temporal datasets. See the [Datasets docs](https://tilebox.com/docs/datasets/overview).
 
 ```python
-from tilebox.datasets import Client
-from shapely.geometry import shape
+from shapely import Polygon
+from tilebox.datasets import Client, field
 
-# create your API key at https://console.tilebox.com
-client = Client(token="YOUR_TILEBOX_API_KEY")
-datasets = client.datasets()
-print(datasets)
-
-sentinel2_msi = client.dataset("open_data.copernicus.sentinel2_msi")
-collections = sentinel2_msi.collections()
-print(collections)
-
-area_of_interest = shape(
-    {
-        "type": "Polygon",  # coords in lon, lat
-        "coordinates": [[[-5, 50], [-5, 56], [-11, 56], [-11, 50], [-5, 50]]],
-    }
+sicily = Polygon([(12.4, 38), (15.6, 38.2), (15.1, 36.7), (12.4, 38)])
+sentinel2 = Client().dataset("open_data.aws_earth.sentinel2")
+scenes = sentinel2.collection("L2A").query(
+    temporal_extent=("2026-09-01", "2026-09-10"),
+    spatial_extent=sicily,
+    filter=field("cloud_cover") < 5,
 )
-s2a_l1c = sentinel2_msi.collection("S2A_S2MSI1C")
-results = s2a_l1c.query(
-    temporal_extent=("2025-03-01", "2025-06-01"), spatial_extent=area_of_interest, show_progress=True
-)
-print(f"Found {results.sizes['time']} datapoints")  # Found 979 datapoints
 ```
 
-### Tilebox Workflows
+### Storage
 
-A parallel processing engine to simplify the creation of dynamic tasks that can be executed across various computing environments, including on-premise and auto-scaling clusters in public clouds.
+Use Tilebox-hosted buckets, connect your own S3, GCS, or Azure storage, and read Cloud Optimized GeoTIFF assets. See the [Storage docs](https://tilebox.com/docs/storage/overview).
 
 ```python
-from tilebox.workflows import Client, Task
+from async_geotiff import GeoTIFF, Window
+from tilebox.storage.aio import Client
 
+results_store = await Client().open_obstore("tbx://default/results")
+image = await GeoTIFF.open("processing-result.tif", store=results_store)
+window = Window(col_off=0, row_off=0, width=512, height=512)
+array = await image.read(window=window)
+```
 
-class MyFirstTask(Task):
-    def execute(self):
-        print("Hello World from my first Tilebox task!")
+### Workflows
 
+Run, inspect, and automate distributed Python tasks on your own compute or hosted runners. See the [Workflows docs](https://tilebox.com/docs/workflows/overview).
 
-# create your API key at https://console.tilebox.com
-client = Client(token="YOUR_TILEBOX_API_KEY")
+```python
+from shapely import Polygon
+from tilebox.workflows import Client
 
-# submit a job
-jobs = client.jobs()
-jobs.submit("my-very-first-job", MyFirstTask())
-
-# and run it
-runner = client.runner(tasks=[MyFirstTask])
-runner.run_all()
+sicily = Polygon([(12.4, 38), (15.6, 38.2), (15.1, 36.7), (12.4, 38)])
+job = (
+    Client()
+    .jobs()
+    .submit(
+        "rgb-mosaic",
+        BuildRGBMosaic(
+            area=sicily,
+            time_range=("2026-09-01", "2026-09-10"),
+        ),
+    )
+)
 ```
 
 ## Contributing
 
-Contributions are welcome! Please see the [contributing guide](https://github.com/tilebox/tilebox-python/blob/main/CONTRIBUTING.md) for more information.
+This repository is a [uv](https://docs.astral.sh/uv/) workspace containing `tilebox-core`, `tilebox-datasets`, `tilebox-storage`, and `tilebox-workflows`.
 
-You can also join us on [Discord](https://tilebox.com/discord) if you have any questions or want to share your ideas.
+```bash
+uv sync --all-packages
+./tests.sh
+uv run ruff format . && uv run ruff check . && uv run ty check
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for details, or join us on [Discord](https://tilebox.com/discord).
 
 ## License
 
