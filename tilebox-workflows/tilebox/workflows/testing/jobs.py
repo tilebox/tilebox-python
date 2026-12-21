@@ -14,6 +14,7 @@ from tilebox.errors import NotFoundError
 from tilebox.workflows.clusters.client import ClusterSlugLike, to_cluster_slug
 from tilebox.workflows.data import ExecutionStats, Job, JobState, TaskState
 from tilebox.workflows.task import Task
+from tilebox.workflows.testing.storage import _resolve_storage_event_task
 
 
 def _uuid7() -> UUID:
@@ -86,7 +87,10 @@ class InMemoryJobClient:
             )
 
         # Round-trip each task to catch non-serializable inputs in tests.
-        deserialized = tuple(type(task)._deserialize(task._serialize()) for task in tasks)  # noqa: SLF001
+        deserialized = tuple(
+            type(task)._deserialize(_resolve_storage_event_task(task)._serialize())  # noqa: SLF001
+            for task in tasks
+        )
 
         job_id = _uuid7()
         job = Job(

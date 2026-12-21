@@ -12,7 +12,7 @@ from tilebox.datasets.query.id_interval import IDInterval
 from tilebox.datasets.query.pagination import Pagination
 from tilebox.datasets.query.time_interval import datetime_to_timestamp
 from tilebox.datasets.uuid import uuid_message_to_optional_uuid
-from tilebox.storage import StorageEventType, StorageLocation
+from tilebox.storage import StorageEventType
 from tilebox.storage.proto.workflows.v1.storage_location_connect import StorageLocationServiceClientSync
 from tilebox.storage.proto.workflows.v1.storage_location_pb import GetStorageLocationRequest
 from tilebox.storage.proto.workflows.v1.storage_location_pb import StorageLocation as StorageLocationMessage
@@ -342,13 +342,11 @@ def test_submit_resolves_storage_event_task_slugs_once_per_slug() -> None:
         storage_location_service=storage_service,
     )
 
-    first = DummyStorageEventTask("a").once("scene-archive", "2026/a.tif", StorageEventType.CREATED)
-    second = DummyStorageEventTask("b").once("scene-archive", "2026/b.tif", StorageEventType.CREATED)
-    third = DummyStorageEventTask("c").once("other-bucket", "2026/c.tif", StorageEventType.UNSPECIFIED)
-    direct_location = StorageLocation(id=uuid4(), slug="direct", name="Direct", reference=None)
-    fourth = DummyStorageEventTask("d").once(direct_location, "2026/d.tif")
+    first = DummyStorageEventTask("a").once("tbx://scene-archive/2026/a.tif", StorageEventType.CREATED)
+    second = DummyStorageEventTask("b").once("tbx://scene-archive/2026/b.tif", StorageEventType.CREATED)
+    third = DummyStorageEventTask("c").once("tbx://other-bucket/2026/c.tif", StorageEventType.UNSPECIFIED)
 
-    client.submit("storage backfill", [first, second, third, fourth])
+    client.submit("storage backfill", [first, second, third])
 
     assert [call.args[0].slug for call in storage_service.get_storage_location.call_args_list] == [
         "scene-archive",
@@ -364,7 +362,6 @@ def test_submit_resolves_storage_event_task_slugs_once_per_slug() -> None:
         ("a", archive_id, "2026/a.tif", StorageEventType.CREATED),
         ("b", archive_id, "2026/b.tif", StorageEventType.CREATED),
         ("c", other_id, "2026/c.tif", StorageEventType.UNSPECIFIED),
-        ("d", direct_location.id, "2026/d.tif", StorageEventType.CREATED),
     ]
     # Caller's task remains untouched and unresolved.
     with pytest.raises(ValueError, match="must be resolved before serialization"):
@@ -404,7 +401,7 @@ def test_submit_unresolved_storage_location_fails_without_submitting(
         NoopWorkflowTracer(),
         storage_location_service=storage_service,
     )
-    task = DummyStorageEventTask("a").once("scene-archive", "2026/a.tif")
+    task = DummyStorageEventTask("a").once("tbx://scene-archive/2026/a.tif")
 
     with pytest.raises(expected_exc, match=match):
         client.submit("must not submit", task)
@@ -430,7 +427,7 @@ def test_submit_storage_event_task_custom_post_init_without_super() -> None:
     assert not mock_service.submit_requests
 
 
-def test_submit_storage_event_task_with_uuid_or_location_skips_lookup() -> None:
+def test_submit_storage_event_task_with_pre_resolved_trigger_skips_lookup() -> None:
     storage_service = MagicMock(spec=StorageLocationServiceClientSync)
     mock_service = MockJobService()
     client = JobClient(
@@ -439,22 +436,16 @@ def test_submit_storage_event_task_with_uuid_or_location_skips_lookup() -> None:
         NoopWorkflowTracer(),
         storage_location_service=storage_service,
     )
-    location = StorageLocation(id=uuid4(), slug="scene-archive", name="Scene Archive", reference=None)
     direct_id = uuid4()
+    resolved_task = DummyStorageEventTask("uuid").once("tbx://scene-archive/b.tif")._with_resolved_location(direct_id)
 
-    client.submit(
-        "resolved triggers",
-        [
-            DummyStorageEventTask("loc").once(location, "a.tif"),
-            DummyStorageEventTask("uuid").once(direct_id, "b.tif"),
-        ],
-    )
+    client.submit("resolved triggers", [resolved_task])
 
     storage_service.get_storage_location.assert_not_called()
     submissions = mock_service.submit_requests[-1].tasks
     assert submissions is not None
     deserialized = [DummyStorageEventTask._deserialize(raw) for raw in submissions.task_groups[0].inputs]
-    assert [task.trigger.storage_location_id for task in deserialized] == [location.id, direct_id]
+    assert [task.trigger.storage_location_id for task in deserialized] == [direct_id]
 
 
 @pytest.mark.parametrize(

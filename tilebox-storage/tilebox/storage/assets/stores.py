@@ -84,10 +84,10 @@ def _split_unsigned_storage_uri(href: str) -> tuple[str, str, str]:
 
 
 def _tbx(href: str, _storage: "StorageScheme | None") -> tuple[StoreSpec, str]:
-    from tilebox.storage.objects import object_path, validate_slug  # noqa: PLC0415
+    from tilebox.storage.objects import parse_tbx_uri  # noqa: PLC0415
 
-    _, slug, raw_path = _split_unsigned_storage_uri(href)
-    return StoreSpec("tbx", validate_slug(slug)), object_path(unquote(raw_path))
+    slug, path = parse_tbx_uri(href)
+    return StoreSpec("tbx", slug), path.as_posix()
 
 
 def _unsupported_tbx_store(_spec: StoreSpec) -> "ObjectStore":

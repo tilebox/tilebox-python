@@ -22,7 +22,7 @@ class Runner:
 
     Args:
         tasks: Initial `Task` subclasses to validate and register.
-        cache: Default job cache (`Cache(...)`, storage location slug or UUID, local `Path`, or
+        cache: Default job cache (`Cache(...)`, `"tbx://<slug>[/<prefix>]"` URI, storage location UUID, local `Path`, or
             `obstore` store). Mutually exclusive with `caches`. Legacy `JobCache` is deprecated.
         caches: Named job caches keyed by cache name. Mutually exclusive with `cache`.
         context: Custom `RunnerContext` subclass instantiated once per connected runner.

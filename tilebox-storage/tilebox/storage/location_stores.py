@@ -1,9 +1,14 @@
 """Build native obstore stores from storage access sessions."""
 
+import asyncio
+import inspect
 import re
-from collections.abc import Awaitable, Callable, Coroutine
-from datetime import datetime
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from concurrent.futures import Future
+from datetime import UTC, datetime
 from ipaddress import ip_address
+from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
@@ -25,6 +30,153 @@ if TYPE_CHECKING:
 
 _Renew = Callable[[], StorageAccessSession | Awaitable[StorageAccessSession]]
 _Credential = TypeVar("_Credential")
+_MISSING = object()
+
+
+class StoreCredentialProvider:
+    """Per-store credential callback backed by a shared :class:`SharedCredentialState`."""
+
+    def __init__(self, state: "SharedCredentialState") -> None:
+        self._state = state
+        self.last_returned: Any = _MISSING
+
+    def fork(self) -> "StoreCredentialProvider":
+        """Create a sibling provider sharing the same underlying credential state and renewal cycle."""
+        return self._state.for_store()
+
+    def __call__(self) -> Any:
+        return self._state.fetch(self)
+
+
+class SharedCredentialState:
+    """Share one credential provider across a root ``ObjectStore`` and any prefix-scoped clones.
+
+    Each store gets its own :class:`StoreCredentialProvider` tracking the last grant it received:
+    - If an unexpired grant is already cached and new to this store, it is reused with zero RPCs.
+    - If a store asks again after receiving the current grant (``obstore``'s refresh window triggered),
+      the underlying provider is invoked once to renew and the resolved grant is cached for all stores.
+
+    Supports both synchronous and async (awaitable) credential providers without caching unawaited coroutines.
+    """
+
+    def __init__(self, provider: Callable[[], Any]) -> None:
+        self._provider = provider
+        self._lock = Lock()
+        self._pending: Future[Any] | None = None
+        self._unclaimed: Awaitable[Any] | None = None
+        self._current: Any = None
+        self._expires_at: datetime | None = None
+
+    def for_store(self) -> StoreCredentialProvider:
+        return StoreCredentialProvider(self)
+
+    def fetch(self, caller: StoreCredentialProvider) -> Any:
+        with self._lock:
+            if self._pending is not None:
+                return self._resolve_async(self._pending, caller)
+            current = self._current
+            if (
+                current is not None
+                and current is not caller.last_returned
+                and (self._expires_at is None or datetime.now(UTC) < self._expires_at)
+            ):
+                caller.last_returned = current
+                return current
+            fresh = self._provider()
+            if inspect.isawaitable(fresh):
+                self._pending = Future()
+                self._unclaimed = fresh
+                return self._resolve_async(self._pending, caller)
+            self._record(fresh, caller)
+            return fresh
+
+    async def _resolve_async(self, pending: Future[Any], caller: StoreCredentialProvider) -> Any:
+        with self._lock:
+            awaitable = self._unclaimed if pending is self._pending else None
+            if awaitable is not None:
+                self._unclaimed = None
+        if awaitable is None:
+            credential = await asyncio.shield(asyncio.wrap_future(pending))
+            with self._lock:
+                caller.last_returned = credential
+            return credential
+        try:
+            credential = await awaitable
+        except BaseException as err:
+            with self._lock:
+                pending.set_exception(err)
+                self._pending = None
+            raise
+        with self._lock:
+            self._record(credential, caller)
+            pending.set_result(credential)
+            self._pending = None
+        return credential
+
+    def _record(self, credential: Any, caller: StoreCredentialProvider) -> None:
+        self._current = credential
+        self._expires_at = credential.get("expires_at") if isinstance(credential, Mapping) else None
+        caller.last_returned = credential
+
+
+def _join_store_prefixes(base: str | None, child: str | None) -> str | None:
+    base_clean = (base or "").strip("/")
+    child_clean = (child or "").strip("/")
+    if base_clean and child_clean:
+        return f"{base_clean}/{child_clean}"
+    return base_clean or child_clean or None
+
+
+def clone_store_with_prefix(
+    store: "ObjectStore",
+    sub_prefix: str | None,
+    *,
+    credential_provider: Callable[[], Any] | None = None,
+) -> "ObjectStore":
+    """Return a view of ``store`` scoped to ``sub_prefix`` sharing its credential state."""
+    if not sub_prefix and credential_provider is None:
+        return store
+
+    raw_provider = getattr(store, "credential_provider", None)
+    if credential_provider is not None:
+        provider: Any = credential_provider
+    elif isinstance(raw_provider, StoreCredentialProvider):
+        provider = raw_provider.fork()
+    else:
+        provider = raw_provider
+
+    if isinstance(store, S3Store):
+        cfg = dict(store.config)
+        if "endpoint_url_s3" in cfg:
+            cfg["aws_endpoint_url_s3"] = cfg.pop("endpoint_url_s3")
+        return S3Store(
+            config=cfg,
+            prefix=_join_store_prefixes(store.prefix, sub_prefix),
+            client_options=store.client_options,
+            retry_config=store.retry_config,
+            credential_provider=provider,
+        )
+    if isinstance(store, GCSStore):
+        return GCSStore(
+            config=dict(store.config),
+            prefix=_join_store_prefixes(store.prefix, sub_prefix),
+            client_options=store.client_options,
+            retry_config=store.retry_config,
+            credential_provider=provider,
+        )
+    if isinstance(store, AzureStore):
+        return AzureStore(
+            config=dict(store.config),
+            prefix=_join_store_prefixes(store.prefix, sub_prefix),
+            client_options=store.client_options,
+            retry_config=store.retry_config,
+            credential_provider=provider,
+        )
+    if isinstance(store, LocalStore):
+        root = store.prefix if store.prefix is not None else Path("/")
+        target = root / sub_prefix if sub_prefix else root
+        return LocalStore(target, mkdir=True, automatic_cleanup=True)
+    raise TypeError(f"Prefix-scoped open_obstore is not supported for {type(store).__name__}")
 
 
 def _s3_store(  # noqa: PLR0913
@@ -132,7 +284,7 @@ def _provider(
         result = renew()
         return refreshed(result) if isinstance(result, StorageAccessSession) else wait(result)
 
-    return credentials
+    return SharedCredentialState(credentials).for_store()
 
 
 def _s3_credentials(session: StorageAccessSession, expiry: datetime | None) -> "S3Credential":

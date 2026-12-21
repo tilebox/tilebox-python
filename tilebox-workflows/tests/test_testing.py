@@ -50,7 +50,7 @@ class AsyncLeafTask(Task):
     async def execute(self, context: ExecutionContext) -> None:
         await asyncio.sleep(0)
         await context.aio.cache.set(self.label, self.value)
-        await context.aio.storage.write_bytes("results", f"{context.job_id}/{self.label}.txt", str(self.value).encode())
+        await context.aio.storage["results"].write_bytes(f"{context.job_id}/{self.label}.txt", str(self.value).encode())
         context.logger.info("async leaf done", label=self.label)
 
 
@@ -73,7 +73,7 @@ class SumTask(Task):
     def execute(self, context: ExecutionContext) -> None:
         total = sum(context.cache.get(key, type=int) for key in self.keys)
         context.cache["total"] = total
-        context.storage.write_bytes("results", f"{context.job_id}/total.txt", str(total).encode())
+        context.storage["results"].write_bytes(f"{context.job_id}/total.txt", str(total).encode())
 
 
 class FibonacciTask(Task):
@@ -219,7 +219,8 @@ async def test_run_task_async_inside_running_event_loop_shares_cache_and_storage
 
     assert result.state == TaskState.COMPUTED
     assert test_runner.cache.get("beta", type=int) == 7
-    assert test_runner.storage.read_bytes("results", f"{test_runner.job_id}/beta.txt") == b"7"
+    assert test_runner.storage["results"].read_bytes(f"{test_runner.job_id}/beta.txt") == b"7"
+    assert test_runner.storage.read_bytes(f"tbx://results/{test_runner.job_id}/beta.txt") == b"7"
     assert result.logs == (LogEntry(level=logging.INFO, message="async leaf done", attributes={"label": "beta"}),)
 
 
@@ -267,8 +268,8 @@ def test_run_job_drains_dag_and_isolates_caches_per_job() -> None:
     assert "k2" in first.cache
     assert "k2" not in second.cache
 
-    assert test_runner.storage.read_bytes("results", f"{first.job_id}/total.txt") == b"6"
-    assert test_runner.storage.read_bytes("results", f"{second.job_id}/total.txt") == b"3"
+    assert test_runner.storage["results"].read_bytes(f"{first.job_id}/total.txt") == b"6"
+    assert test_runner.storage.read_bytes(f"tbx://results/{second.job_id}/total.txt") == b"3"
     assert first.progress == (ProgressIndicator(label="items", total=6, done=3),)
 
     leaves = first.get_tasks(LeafTask)
@@ -386,8 +387,8 @@ def test_local_folder_storage_and_cache(tmp_path: Path) -> None:
 
     # Root folder storage + folder cache
     runner_from_dirs = TestRunner(storage=storage_dir, cache=cache_dir)
-    assert not runner_from_dirs.storage.exists("never-touched", "missing.txt")
-    assert runner_from_dirs.storage.list_keys("never-touched") == []
+    assert not runner_from_dirs.storage.exists("tbx://never-touched/missing.txt")
+    assert runner_from_dirs.storage.list_keys("tbx://never-touched") == []
     assert not (storage_dir / "never-touched").exists()
     assert runner_from_dirs.storage.opened == ()
 
@@ -395,21 +396,25 @@ def test_local_folder_storage_and_cache(tmp_path: Path) -> None:
     output_key = f"{job.job_id}/persisted.txt"
     assert (storage_dir / "results" / output_key).read_bytes() == b"123"
     opened_before_check = runner_from_dirs.storage.opened
-    assert runner_from_dirs.storage.exists("results", output_key)
-    assert not runner_from_dirs.storage.exists("results", f"{output_key}/nested")
-    assert runner_from_dirs.storage.list_keys("results") == [output_key]
+    assert runner_from_dirs.storage.exists(f"tbx://results/{output_key}")
+    assert not runner_from_dirs.storage.exists(f"tbx://results/{output_key}/nested")
+    assert runner_from_dirs.storage.list_keys("tbx://results") == [output_key]
+    assert runner_from_dirs.storage.list_keys(f"tbx://results/{job.job_id}") == [output_key]
     assert runner_from_dirs.storage.opened == opened_before_check
     assert job.cache.get("persisted", type=int) == 123
     assert any(cache_dir.rglob("*"))
 
     # Per-location mix: LocalStore / Path for inputs + MemoryStore for results
     mixed = TestRunner(storage={"inputs": inputs_dir, "results": MemoryStore()})
-    assert mixed.storage.read_bytes("inputs", "input.bin") == b"hello-from-disk"
-    mixed.storage.write_bytes("results", "out.bin", b"in-ram")
-    assert mixed.storage.read_bytes("results", "out.bin") == b"in-ram"
-    assert mixed.storage.exists("results", "out.bin")
-    assert not mixed.storage.exists("results", "missing.bin")
-    assert mixed.storage.list_keys("results") == ["out.bin"]
+    assert mixed.storage.opened == ()
+    assert mixed.storage["inputs"].read_bytes("input.bin") == b"hello-from-disk"
+    uri = mixed.storage["results"].write_bytes("out.bin", b"in-ram")
+    assert uri == "tbx://results/out.bin"
+    assert mixed.storage.read_bytes(uri) == b"in-ram"
+    assert mixed.storage.opened == (("inputs", False), ("results", True))
+    assert mixed.storage.exists(uri)
+    assert not mixed.storage.exists("tbx://results/missing.bin")
+    assert mixed.storage.list_keys("tbx://results") == ["out.bin"]
 
 
 def test_cache_disabled_and_named_caches() -> None:
@@ -431,18 +436,18 @@ def test_cache_disabled_and_named_caches() -> None:
 def test_context_helper_for_standalone_functions(tmp_path: Path) -> None:
     def write_artifact(context: ExecutionContext, payload: bytes) -> str:
         path = f"{context.job_id}/artifact.bin"
-        context.storage.write_bytes("results", path, payload)
-        context.cache["artifact_path"] = path
-        return path
+        uri = context.storage["results"].write_bytes(path, payload)
+        context.cache["artifact_uri"] = uri
+        return uri
 
     test_runner = TestRunner(storage=tmp_path)
     ctx = test_runner.context()
-    path = write_artifact(ctx, b"payload-bytes")
+    uri = write_artifact(ctx, b"payload-bytes")
 
     assert ctx.display == "test-task"
     assert ctx.job_id == test_runner.job_id
-    assert test_runner.storage.read_bytes("results", path) == b"payload-bytes"
-    assert test_runner.cache.get("artifact_path", type=str) == path
+    assert test_runner.storage.read_bytes(uri) == b"payload-bytes"
+    assert test_runner.cache.get("artifact_uri", type=str) == uri
 
     custom_job_id = uuid4()
     task_ctx = test_runner.context(LeafTask("a", 1), job_id=custom_job_id)
@@ -452,9 +457,10 @@ def test_context_helper_for_standalone_functions(tmp_path: Path) -> None:
 
 def test_in_memory_storage_tbx_asset_resolution() -> None:
     storage = InMemoryStorage()
-    storage.write_bytes("scenes", "2026/band.bin", b"pixels")
+    uri = storage["scenes"].write_bytes("2026/band.bin", b"pixels")
+    assert uri == "tbx://scenes/2026/band.bin"
 
-    asset = Asset(key="band", primary="tbx://scenes/2026/band.bin")
+    asset = Asset(key="band", primary=uri)
     assert storage.assets.read_bytes(asset) == b"pixels"
 
 
@@ -546,7 +552,7 @@ def test_in_memory_job_client_and_custom_overrides() -> None:
     # Custom sync override without aio override raises a clear RuntimeError if aio counterpart is touched
     class UsesAsyncStorage(Task):
         async def execute(self, context: ExecutionContext) -> None:
-            await context.aio.storage.read_bytes("bucket", "key")
+            await context.aio.storage.read_bytes("tbx://bucket/key")
 
     override_runner = TestRunner(storage=MagicMock())
     with pytest.raises(RuntimeError, match="No aio_storage client is configured"):
@@ -566,8 +572,32 @@ def test_custom_runner_context_and_storage_slug_cache() -> None:
             assert isinstance(context.runner_context, CustomRunnerContext)
             context.cache["scaled"] = self.value * context.runner_context.scale
 
-    # Storage-location cache slug resolves automatically through InMemoryStorage
-    test_runner = TestRunner(cache=Cache("prod-cache-slug"), runner_context=CustomRunnerContext(scale=10))
+    # Storage-location cache URI resolves automatically through InMemoryStorage
+    test_runner = TestRunner(cache=Cache("tbx://prod-cache-slug/cache"), runner_context=CustomRunnerContext(scale=10))
     job = test_runner.run_job(ScaledTask(value=4))
     assert job.cache.get("scaled", type=int) == 40
     assert ("prod-cache-slug", True) in test_runner.storage.opened
+
+
+def test_storage_event_task_once_runs_in_test_runner() -> None:
+    from tilebox.workflows.automations import StorageEventTask  # noqa: PLC0415
+
+    class ProcessUpload(StorageEventTask):
+        def execute(self, context: ExecutionContext) -> None:
+            loc = context.storage[self.trigger.storage_location_id]
+            raw = loc.read_bytes(self.trigger.object_key)
+            uri = loc.write_bytes("processed.txt", raw.upper())
+            context.cache["uri"] = uri
+
+    storage = InMemoryStorage()
+    storage.write_bytes("tbx://scene-archive/2026/a.txt", b"hello")
+    test_runner = TestRunner(storage=storage)
+
+    job = test_runner.run_job(ProcessUpload().once("tbx://scene-archive/2026/a.txt"))
+    assert job.state == JobState.COMPLETED
+    assert job.cache.get("uri", type=str) == "tbx://scene-archive/processed.txt"
+    assert storage.read_bytes("tbx://scene-archive/processed.txt") == b"HELLO"
+
+    # InMemoryJobClient.submit also accepts StorageEventTask.once("tbx://...")
+    submitted = test_runner.jobs.submit("backfill", ProcessUpload().once("tbx://scene-archive/2026/a.txt"))
+    assert submitted.state == JobState.SUBMITTED

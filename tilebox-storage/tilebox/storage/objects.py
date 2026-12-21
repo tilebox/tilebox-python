@@ -3,7 +3,6 @@
 import functools
 import inspect
 import os
-import re
 import threading
 import warnings
 from collections.abc import AsyncIterator, Callable, Generator, Iterator, Mapping
@@ -14,7 +13,48 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal, TypeVar, cast
 from uuid import UUID, uuid4
 
+from _tilebox.storage_uri import (
+    clean_prefix,
+    is_tbx_uri,
+    join_object_key,
+    join_prefix,
+    object_path,
+    parse_tbx_store_uri,
+    parse_tbx_uri,
+    resolve_scoped_tbx_uri,
+    tbx_uri,
+    validate_location_key,
+    validate_slug,
+)
 from tilebox.storage.assets import Registry, StoreSpec, uri_scheme
+
+__all__ = [
+    "AssetAccessPolicy",
+    "AssetResolver",
+    "ResolvedAsset",
+    "atomic_output",
+    "check_size",
+    "clean_prefix",
+    "deprecate_asset_shortcut",
+    "download_store_object",
+    "download_store_object_async",
+    "is_tbx_uri",
+    "iter_store_bytes",
+    "iter_store_bytes_async",
+    "join_object_key",
+    "join_prefix",
+    "object_path",
+    "open_store_geotiff",
+    "parse_tbx_store_uri",
+    "parse_tbx_uri",
+    "put_args",
+    "read_store_bytes",
+    "read_store_bytes_async",
+    "resolve_scoped_tbx_uri",
+    "tbx_uri",
+    "validate_location_key",
+    "validate_slug",
+]
 
 if TYPE_CHECKING:
     from async_geotiff import GeoTIFF
@@ -115,26 +155,6 @@ class AssetResolver:
                 store = self._registry.create_store(spec)
                 self._stores[spec] = store
         return store
-
-
-def validate_slug(slug: str) -> str:
-    if not re.fullmatch(r"[a-zA-Z0-9-]{1,100}", slug):
-        raise ValueError("Expected a storage location slug (1-100 letters, digits or hyphens)")
-    return slug
-
-
-def object_path(path: str) -> str:
-    if not isinstance(path, str):
-        raise TypeError("a storage location requires an object path")
-    if (
-        not path
-        or path.startswith("/")
-        or "://" in path
-        or "\x00" in path
-        or any(part in {".", ".."} for part in path.split("/"))
-    ):
-        raise ValueError("expected a bucket-relative object path")
-    return path
 
 
 def put_args(
@@ -266,7 +286,7 @@ _F = TypeVar("_F", bound=Callable[..., Any])
 
 
 def _is_asset_call(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
-    if "asset" in kwargs and not args and "location" not in kwargs:
+    if "asset" in kwargs and not args and "uri" not in kwargs:
         return True
     if not args:
         return False

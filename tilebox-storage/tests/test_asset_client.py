@@ -485,7 +485,7 @@ async def test_tbx_asset_resolution_fallback_and_validation(tmp_path: Path) -> N
         assert resolved.path == "flights/scene #1?.tif"
         assert resolved.href == "tbx://My-Drone-Bucket/flights/scene%20%231%3F.tif"
         assert sync_client.assets.read_bytes(asset) == b"tbx-cog"
-        lookup.assert_called_with("My-Drone-Bucket", write=False)
+        lookup.assert_called_with("tbx://My-Drone-Bucket", write=False)
 
     # Async client prefers tbx:// and forwards open_geotiff cleanly.
     async_client = Client()
@@ -497,7 +497,7 @@ async def test_tbx_asset_resolution_fallback_and_validation(tmp_path: Path) -> N
         with patch("async_geotiff.GeoTIFF.open", new_callable=AsyncMock) as opened:
             await async_client.assets.open_geotiff(asset)
             opened.assert_awaited_once_with("flights/scene #1?.tif", store=store, prefetch=32768, multiplier=2.0)
-        async_lookup.assert_awaited_with("My-Drone-Bucket", write=False)
+        async_lookup.assert_awaited_with("tbx://My-Drone-Bucket", write=False)
 
     # When tbx:// fails with auth/not-found, both sync and async clients fall back to a supported alternate.
     for error in (AuthenticationError("missing key"), NotFoundError("not found")):
@@ -574,15 +574,29 @@ def test_sync_location_helpers(location: str | UUID, tmp_path: Path) -> None:
     (tmp_path / "file").write_bytes(b"hello")
     target = tmp_path / "copy"
     client = storage.Client()
-    with patch.object(client, "open_obstore", return_value=LocalStore(tmp_path)) as lookup:
-        assert assert_type(client.read_bytes(location, "file"), bytes) == b"hello"
-        assert b"".join(assert_type(client.iter_bytes(location, "file"), Iterator[bytes])) == b"hello"
-        assert assert_type(client.download(location, "file", destination=target), Path) == target
+    loc = client[location]
+    with patch.object(client, "_open_location_obstore", return_value=LocalStore(tmp_path)) as lookup:
+        assert assert_type(loc.read_bytes("file"), bytes) == b"hello"
+        assert b"".join(assert_type(loc.iter_bytes("file"), Iterator[bytes])) == b"hello"
+        assert assert_type(loc.download("file", destination=target), Path) == target
         assert target.read_bytes() == b"hello"
         lookup.assert_called_with(location, write=False)
         lookup.reset_mock()
+        if isinstance(location, str):
+            uri = f"tbx://{location}/file"
+            assert assert_type(client.read_bytes(uri), bytes) == b"hello"
+            assert assert_type(loc.read_bytes(uri), bytes) == b"hello"
+            assert b"".join(assert_type(client.iter_bytes(uri), Iterator[bytes])) == b"hello"
+            assert assert_type(client.download(uri, destination=target), Path) == target
+            lookup.assert_called_with(location, write=False)
+            lookup.reset_mock()
         with pytest.raises(ValueError, match="bucket-relative"):
-            client.read_bytes(location, "/file")
+            loc.read_bytes("/file")
+        with pytest.raises(ValueError, match="not a URI"):
+            loc.read_bytes("s3://my-bucket/file")
+        if isinstance(location, str):
+            with pytest.raises(ValueError, match="does not match"):
+                loc.read_bytes("tbx://other-bucket/file")
         lookup.assert_not_called()
 
 
@@ -594,14 +608,24 @@ async def test_async_location_helpers(location: str | UUID, tmp_path: Path) -> N
     target = tmp_path / "copy"
     store = LocalStore(tmp_path)
     client = Client()
-    with patch.object(client, "open_obstore", return_value=store) as lookup:
-        assert assert_type(await client.read_bytes(location, "file"), bytes) == b"hello"
-        chunks = assert_type(client.iter_bytes(location, "file"), AsyncIterator[bytes])
+    loc = client[location]
+    with patch.object(client, "_open_location_obstore", new=AsyncMock(return_value=store)) as lookup:
+        assert assert_type(await loc.read_bytes("file"), bytes) == b"hello"
+        chunks = assert_type(loc.iter_bytes("file"), AsyncIterator[bytes])
         assert b"".join([chunk async for chunk in chunks]) == b"hello"
-        assert assert_type(await client.download(location, "file", target, overwrite=True), Path) == target
+        assert assert_type(await loc.download("file", target, overwrite=True), Path) == target
         with patch("async_geotiff.GeoTIFF.open", new_callable=AsyncMock) as opened:
-            await client.open_geotiff(location, "file")
+            await loc.open_geotiff("file")
             opened.assert_awaited_once_with("file", store=store, prefetch=32768, multiplier=2.0)
+        if isinstance(location, str):
+            uri = f"tbx://{location}/file"
+            assert assert_type(await client.read_bytes(uri), bytes) == b"hello"
+            uri_chunks = assert_type(client.iter_bytes(uri), AsyncIterator[bytes])
+            assert b"".join([chunk async for chunk in uri_chunks]) == b"hello"
+            assert assert_type(await client.download(uri, target, overwrite=True), Path) == target
+            with patch("async_geotiff.GeoTIFF.open", new_callable=AsyncMock) as opened:
+                await client.open_geotiff(uri)
+                opened.assert_awaited_once_with("file", store=store, prefetch=32768, multiplier=2.0)
         lookup.assert_awaited_with(location, write=False)
 
 
@@ -614,11 +638,10 @@ def test_sync_deprecated_asset_shortcuts_warn_and_preserve_signature(tmp_path: P
     destination = tmp_path / "copy.bin"
     client: Any = storage.Client()
 
-    assert list(inspect.signature(storage.Client.read_bytes).parameters) == ["self", "location", "path", "max_bytes"]
+    assert list(inspect.signature(storage.Client.read_bytes).parameters) == ["self", "uri", "max_bytes"]
     assert list(inspect.signature(storage.Client.download).parameters) == [
         "self",
-        "location",
-        "path",
+        "uri",
         "destination",
         "overwrite",
     ]
@@ -636,7 +659,7 @@ def test_sync_deprecated_asset_shortcuts_warn_and_preserve_signature(tmp_path: P
         assert client.download(asset=asset, destination=destination, overwrite=True) == destination
 
     # Non-Asset bad inputs do not trigger the asset deprecation warning.
-    with pytest.raises(TypeError):
+    with pytest.raises((TypeError, ValueError)):
         client.read_bytes(123)
 
 
@@ -650,11 +673,10 @@ async def test_async_deprecated_asset_shortcuts_warn_and_preserve_signature(tmp_
     destination = tmp_path / "copy.tif"
     client: Any = Client()
 
-    assert list(inspect.signature(Client.read_bytes).parameters) == ["self", "location", "path", "max_bytes"]
+    assert list(inspect.signature(Client.read_bytes).parameters) == ["self", "uri", "max_bytes"]
     assert list(inspect.signature(Client.open_geotiff).parameters) == [
         "self",
-        "location",
-        "path",
+        "uri",
         "prefetch",
         "multiplier",
     ]

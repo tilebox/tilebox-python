@@ -469,6 +469,6 @@ def _resolve_storage_event_tasks(
                     if location_id is None or location_id.int == 0:
                         raise ValueError(f"Storage location {slug!r} has no valid ID")
                     resolved_slugs[slug] = location_id
-                task = task.once(location_id, task.trigger.object_key, task.trigger.type)  # noqa: PLW2901
+                task = task._with_resolved_location(location_id)  # noqa: PLW2901, SLF001
         resolved_tasks.append(task)
     return resolved_tasks

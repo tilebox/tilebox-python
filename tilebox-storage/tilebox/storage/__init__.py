@@ -23,8 +23,8 @@ if TYPE_CHECKING:
         TriggeredJob,
     )
     from tilebox.storage.events import StorageEventType
-    from tilebox.storage.objects import AssetAccessPolicy, ResolvedAsset
-    from tilebox.storage.sync import AssetClient, Client
+    from tilebox.storage.objects import AssetAccessPolicy, ResolvedAsset, parse_tbx_uri, tbx_uri
+    from tilebox.storage.sync import AssetClient, Client, LocationStorage
 
 __all__ = [
     "ASFStorageClient",
@@ -37,6 +37,7 @@ __all__ = [
     "GCSBucketReference",
     "LocalFileSystemStorageClient",
     "LocalReference",
+    "LocationStorage",
     "R2BucketReference",
     "ResolvedAsset",
     "S3CompatibleBucketReference",
@@ -48,6 +49,8 @@ __all__ = [
     "TriggeredJob",
     "USGSLandsatStorageClient",
     "UmbraStorageClient",
+    "parse_tbx_uri",
+    "tbx_uri",
 ]
 
 
@@ -56,9 +59,9 @@ def __getattr__(name: str) -> Any:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None
 
     match name:
-        case "AssetClient" | "Client":
+        case "AssetClient" | "Client" | "LocationStorage":
             module = "tilebox.storage.sync"
-        case "AssetAccessPolicy" | "ResolvedAsset":
+        case "AssetAccessPolicy" | "ResolvedAsset" | "parse_tbx_uri" | "tbx_uri":
             module = "tilebox.storage.objects"
         case "StorageEventType":
             module = "tilebox.storage.events"

@@ -112,8 +112,8 @@ report that field, rather than reporting `False`.
 
 ## Job caches
 
-Configure job-scoped caches on `Runner` or `client.runner()` by passing a saved Tilebox storage location slug,
-a local `Path`, a writable `obstore` store, or `tilebox.workflows.Cache(...)` for custom prefixes or codecs:
+Configure job-scoped caches on `Runner` or `client.runner()` by passing a `"tbx://<slug>[/<prefix>]"` URI,
+a local `Path`, a writable `obstore` store, or `tilebox.workflows.Cache(...)` for a custom codec:
 
 ```python
 from tilebox.workflows import Cache, Runner
@@ -121,8 +121,8 @@ from tilebox.workflows import Cache, Runner
 runner = Runner(
     tasks=[MyFirstTask],
     caches={
-        "default": "results",
-        "scratch": Cache("scratch", prefix="tmp"),
+        "default": "tbx://results/cache",
+        "scratch": Cache("tbx://scratch/tmp", codec="cloudpickle"),
     },
 )
 ```
@@ -167,13 +167,13 @@ Configure the automation with a storage location slug and a glob pattern. The ta
 and the bucket-relative object key. To read the object in `execute()`:
 
 ```python
-content = context.storage.read_bytes(self.trigger.storage_location_id, self.trigger.object_key)
+content = context.storage[self.trigger.storage_location_id].read_bytes(self.trigger.object_key)
 ```
 
 In `async def execute`, use `context.aio.storage` and `context.aio.datasets` for async I/O:
 
 ```python
-content = await context.aio.storage.read_bytes(self.trigger.storage_location_id, self.trigger.object_key)
+content = await context.aio.storage[self.trigger.storage_location_id].read_bytes(self.trigger.object_key)
 ```
 
 `context.storage`, `context.datasets`, and `context.jobs` remain synchronous in every task.

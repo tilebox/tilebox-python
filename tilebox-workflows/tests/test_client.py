@@ -88,4 +88,4 @@ def test_client_jobs_wires_storage_location_service_for_slug_resolution(tmp_path
             interceptors=[Replay(recording, assert_request_matches=False)],
         )
         with pytest.raises(NotFoundError, match="Location not found"):
-            client.jobs().submit("slug-job", MyStorageTask().once("missing-bucket", "a.tif"))
+            client.jobs().submit("slug-job", MyStorageTask().once("tbx://missing-bucket/a.tif"))

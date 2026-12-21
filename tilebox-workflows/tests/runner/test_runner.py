@@ -195,9 +195,9 @@ def test_task_clients_use_runner_connection(token: str | None, monkeypatch: pyte
     class ReadCatalog(Task):
         async def execute(self, context: ExecutionContext) -> None:
             assert_type(context.datasets, DatasetsClient).datasets()
-            assert assert_type(context.storage, StorageClient).locations() == []
+            assert assert_type(context.storage, StorageClient).list_locations() == []
             await assert_type(context.aio.datasets, AsyncDatasetsClient).datasets()
-            assert await assert_type(context.aio.storage, AsyncStorageClient).locations() == []
+            assert await assert_type(context.aio.storage, AsyncStorageClient).list_locations() == []
             assert assert_type(context.jobs, JobClient).query() == []
 
     monkeypatch.delenv("TILEBOX_API_KEY", raising=False)
@@ -240,7 +240,7 @@ def test_task_authoring_imports_are_lazy(monkeypatch: pytest.MonkeyPatch, grpc_v
         "assert not heavy & sys.modules.keys()\n"
         "assert set(workflows.__all__) <= set(dir(workflows))\n"
         "task = workflows.Task\n"
-        "cache = workflows.Cache('results', codec='cloudpickle')\n"
+        "cache = workflows.Cache('tbx://results/cache', codec='cloudpickle')\n"
         "runner = workflows.Runner(cache=cache)\n"
         "assert runner.caches['default'] == cache\n"
         "assert not heavy & sys.modules.keys()\n"

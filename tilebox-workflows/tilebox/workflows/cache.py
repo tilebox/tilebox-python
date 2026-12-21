@@ -1,11 +1,9 @@
 import asyncio
 import importlib
-import inspect
 import re
 import sys
 import warnings
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
-from concurrent.futures import Future
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -26,6 +24,7 @@ from uuid import UUID
 
 import msgspec
 
+from _tilebox.storage_uri import parse_tbx_store_uri
 from tilebox.workflows.legacy_cache import (
     AmazonS3Cache,
     AzureBlobCache,
@@ -72,7 +71,6 @@ _V = TypeVar("_V")
 
 _DEFAULT_CACHE_NAME = "default"
 _CACHE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_SLUG_RE = re.compile(r"^[a-zA-Z0-9-]{1,100}$")
 _NIL_UUID = UUID(int=0)
 
 _RAW_BYTES_PREFIX = b"\x01B"
@@ -196,10 +194,7 @@ def _validate_relative_path(path: str, *, allow_empty: bool, label: str) -> str:
 
 def _validate_target(target: CacheTarget) -> None:
     if isinstance(target, str):
-        if not _SLUG_RE.fullmatch(target):
-            raise ValueError(
-                f"Invalid storage location slug {target!r}: expected 1-100 ASCII letters, digits, or hyphens."
-            )
+        parse_tbx_store_uri(target)
         return
     if isinstance(target, UUID):
         if target == _NIL_UUID:
@@ -213,9 +208,16 @@ def _validate_target(target: CacheTarget) -> None:
         if isinstance(target, (S3Store, GCSStore, AzureStore, LocalStore, MemoryStore)):
             return
     raise TypeError(
-        f"Invalid cache target {type(target).__name__!r}: expected a storage location slug, UUID, Path, "
-        "or writable obstore ObjectStore."
+        f"Invalid cache target {type(target).__name__!r}: expected a 'tbx://<slug>[/<prefix>]' URI, "
+        "storage location UUID, Path, or writable obstore ObjectStore."
     )
+
+
+def _target_prefix(target: CacheTarget) -> str:
+    if isinstance(target, str):
+        _, prefix = parse_tbx_store_uri(target)
+        return prefix
+    return ""
 
 
 def _resolve_codec(codec: CacheCodecLike) -> CacheCodec:
@@ -241,32 +243,31 @@ class Cache:
     """Configuration for a job-scoped workflow runner cache.
 
     Performs local validation only and no network I/O at construction time. When `target` is a
-    saved Tilebox storage location (slug or UUID), the runner lazily opens it once with write
-    access using the runner's credentials.
+    saved Tilebox storage location (`"tbx://<slug>"`, `"tbx://<slug>/<prefix>"`, or a location
+    `UUID`), the runner lazily opens it once with write access using the runner's credentials.
+    Job entries are always written under `<YYYYMMDD>/<job_id>/<cache_name>/` relative to the
+    target's path.
 
     Args:
-        target: Saved Tilebox storage location slug or UUID, local `Path` directory (opened lazily
-            as a `LocalStore` with `mkdir=True`), or writable `obstore` store such as `MemoryStore()`.
-        prefix: Relative POSIX prefix inside the bucket or store. Defaults to `"cache"`; pass `""`
-            to store jobs at the root.
+        target: Tilebox storage URI (`"tbx://<slug>"` or `"tbx://<slug>/<prefix>"`), saved storage
+            location `UUID`, local `Path` directory (opened lazily as a `LocalStore` with
+            `mkdir=True`), or writable `obstore` store such as `MemoryStore()`.
         codec: Entry serializer: `"msgspec"` (default, raw `bytes` plus JSON/dataclasses),
             `"cloudpickle"` (opt-in for trusted writers, requires the `cloudpickle` package), or a
             custom `CacheCodec` implementing `dumps(value) -> bytes` and `loads(data) -> Any`.
 
     Raises:
         TypeError: If `target` or `codec` has an unsupported type.
-        ValueError: If `target` is an invalid slug or Nil UUID, `prefix` is not a clean relative
-            POSIX path, or `codec` is an unknown string name.
+        ValueError: If `target` is an invalid `tbx://` URI or Nil UUID, or `codec` is an unknown
+            string name.
     """
 
     target: CacheTarget
     _: KW_ONLY
-    prefix: str = "cache"
     codec: CacheCodecLike = "msgspec"
 
     def __post_init__(self) -> None:
         _validate_target(self.target)
-        _validate_relative_path(self.prefix, allow_empty=True, label="prefix")
         _resolve_codec(self.codec)
 
 
@@ -292,7 +293,7 @@ def _normalize_caches(
             if warn_legacy and not isinstance(cache, _NoLegacyCache):
                 warnings.warn(
                     f"Passing legacy {type(cache).__name__} to Runner(cache=...) is deprecated; "
-                    "pass a storage location slug or tilebox.workflows.Cache(...) instead.",
+                    "pass a 'tbx://<slug>[/<prefix>]' URI or tilebox.workflows.Cache(...) instead.",
                     DeprecationWarning,
                     stacklevel=3,
                 )
@@ -314,7 +315,7 @@ def _normalize_caches(
             if isinstance(config, JobCache):
                 raise TypeError(
                     f"Cache {name!r} uses deprecated {type(config).__name__}, which is not supported in 'caches'. "
-                    "Use a storage location slug, obstore ObjectStore, or tilebox.workflows.Cache(...)."
+                    "Use a 'tbx://<slug>[/<prefix>]' URI, obstore ObjectStore, or tilebox.workflows.Cache(...)."
                 )
             normalized[name] = _as_cache(config)
         return normalized, None
@@ -351,147 +352,6 @@ def _job_root_prefix(prefix: str, job_id: UUID, cache_name: str) -> str:
     return "/".join(part for part in (prefix, date, str(job_id), cache_name) if part)
 
 
-def _join_prefixes(base: str | None, child: str) -> str:
-    base_clean = (base or "").strip("/")
-    child_clean = child.strip("/")
-    if base_clean and child_clean:
-        return f"{base_clean}/{child_clean}"
-    return base_clean or child_clean
-
-
-class _StoreCredentialProvider:
-    """Per-store credential callback backed by a shared :class:`_SharedCredentialState`."""
-
-    def __init__(self, state: "_SharedCredentialState") -> None:
-        self._state = state
-        self.last_returned: Any = _MISSING
-
-    def __call__(self) -> Any:
-        return self._state.fetch(self)
-
-
-class _SharedCredentialState:
-    """Share one credential provider across a cache's ``entries`` store and per-job ``raw`` stores.
-
-    A single Tilebox storage location powers both the runner's key-value ``entries`` store and each job's
-    prefix-scoped ``raw`` store returned by ``open_store()``. Without sharing, every derived store would call
-    the underlying provider independently and mint an extra ``CreateStorageAccessSession`` RPC.
-
-    Each derived store gets its own :class:`_StoreCredentialProvider` tracking the last grant it received:
-    - If a newer, unexpired grant is already cached, sibling stores reuse it with zero RPCs.
-    - If a store asks again after receiving the current grant (``obstore``'s refresh window triggered), the
-      underlying provider is invoked once to renew and the resolved grant is cached for all stores.
-
-    Supports both synchronous and async (awaitable) credential providers without caching unawaited coroutines.
-    """
-
-    def __init__(self, provider: Callable[[], Any]) -> None:
-        self._provider = provider
-        self._lock = Lock()
-        self._pending: Future[Any] | None = None
-        self._unclaimed: Awaitable[Any] | None = None
-        self._current: Any = None
-        self._expires_at: datetime | None = None
-
-    def for_store(self) -> Callable[[], Any]:
-        return _StoreCredentialProvider(self)
-
-    def fetch(self, caller: _StoreCredentialProvider) -> Any:
-        with self._lock:
-            if self._pending is not None:
-                return self._resolve_async(self._pending, caller)
-            current = self._current
-            if (
-                current is not None
-                and current is not caller.last_returned
-                and (self._expires_at is None or datetime.now(UTC) < self._expires_at)
-            ):
-                caller.last_returned = current
-                return current
-            fresh = self._provider()
-            if inspect.isawaitable(fresh):
-                self._pending = Future()
-                self._unclaimed = fresh
-                return self._resolve_async(self._pending, caller)
-            self._record(fresh, caller)
-            return fresh
-
-    async def _resolve_async(self, pending: Future[Any], caller: _StoreCredentialProvider) -> Any:
-        # The first caller that actually starts awaiting owns the refresh.
-        with self._lock:
-            awaitable = self._unclaimed if pending is self._pending else None
-            if awaitable is not None:
-                self._unclaimed = None
-        if awaitable is None:
-            credential = await asyncio.shield(asyncio.wrap_future(pending))
-            with self._lock:
-                caller.last_returned = credential
-            return credential
-        try:
-            credential = await awaitable
-        except BaseException as err:
-            with self._lock:
-                pending.set_exception(err)
-                self._pending = None
-            raise
-        with self._lock:
-            self._record(credential, caller)
-            pending.set_result(credential)
-            self._pending = None
-        return credential
-
-    def _record(self, credential: Any, caller: _StoreCredentialProvider) -> None:
-        self._current = credential
-        self._expires_at = credential.get("expires_at") if isinstance(credential, Mapping) else None
-        caller.last_returned = credential
-
-
-def _clone_store_with_prefix(
-    store: ObjectStore,
-    sub_prefix: str | None,
-    shared_creds: _SharedCredentialState | None,
-) -> ObjectStore:
-    from obstore.store import AzureStore, GCSStore, LocalStore, S3Store  # noqa: PLC0415
-
-    provider = shared_creds.for_store() if shared_creds is not None else getattr(store, "credential_provider", None)
-
-    if isinstance(store, S3Store):
-        cfg = dict(store.config)
-        if "endpoint_url_s3" in cfg:
-            cfg["aws_endpoint_url_s3"] = cfg.pop("endpoint_url_s3")
-        prefix = _join_prefixes(store.prefix, sub_prefix) if sub_prefix else store.prefix
-        return S3Store(
-            config=cfg,
-            prefix=prefix,
-            client_options=store.client_options,
-            retry_config=store.retry_config,
-            credential_provider=provider,
-        )
-    if isinstance(store, GCSStore):
-        prefix = _join_prefixes(store.prefix, sub_prefix) if sub_prefix else store.prefix
-        return GCSStore(
-            config=dict(store.config),
-            prefix=prefix,
-            client_options=store.client_options,
-            retry_config=store.retry_config,
-            credential_provider=provider,
-        )
-    if isinstance(store, AzureStore):
-        prefix = _join_prefixes(store.prefix, sub_prefix) if sub_prefix else store.prefix
-        return AzureStore(
-            config=dict(store.config),
-            prefix=prefix,
-            client_options=store.client_options,
-            retry_config=store.retry_config,
-            credential_provider=provider,
-        )
-    if isinstance(store, LocalStore):
-        root = store.prefix if store.prefix is not None else Path("/")
-        target_dir = root / sub_prefix if sub_prefix else root
-        return LocalStore(target_dir, mkdir=True, automatic_cleanup=True)
-    raise TypeError(f"Unsupported store type for prefixed raw access: {type(store).__name__}")
-
-
 def _is_missing_error(store: ObjectStore, path: str, error: Exception, *, group: bool = False) -> bool:
     if isinstance(error, (FileNotFoundError, NotADirectoryError)):
         return True
@@ -507,16 +367,17 @@ def _is_missing_error(store: ObjectStore, path: str, error: Exception, *, group:
 class _OpenedCacheBackend:
     """Runner-scoped opened store state for one named cache."""
 
-    def __init__(self, entries_store: ObjectStore, shared_creds: _SharedCredentialState | None = None) -> None:
+    def __init__(self, entries_store: ObjectStore) -> None:
         self._entries = entries_store
-        self.shared_creds = shared_creds
         self.raw_store_for_job = lru_cache(maxsize=_MAX_CACHED_RAW_STORES)(self._create_raw_store)
 
     def entries_for_job(self, _job_id: UUID) -> ObjectStore:
         return self._entries
 
     def _create_raw_store(self, _job_id: UUID, raw_prefix: str) -> ObjectStore:
-        return _clone_store_with_prefix(self._entries, raw_prefix, self.shared_creds)
+        from tilebox.storage.location_stores import clone_store_with_prefix  # noqa: PLC0415
+
+        return clone_store_with_prefix(self._entries, raw_prefix)
 
 
 class _MemoryCacheBackend:
@@ -579,7 +440,8 @@ class _CacheRegistry:
         if isinstance(target, (str, UUID)):
             if self._storage is None:
                 raise RuntimeError("Cannot open storage location cache without a runner storage client.")
-            store = self._storage.open_obstore(target, write=True)
+            location: str | UUID = parse_tbx_store_uri(target)[0] if isinstance(target, str) else target
+            store = self._storage[location].open_obstore(write=True)
         else:
             store = target
 
@@ -590,9 +452,17 @@ class _CacheRegistry:
             return _OpenedCacheBackend(LocalStore(store.prefix, automatic_cleanup=True, mkdir=True))
 
         if isinstance(store, (S3Store, GCSStore, AzureStore)) and store.credential_provider is not None:
-            shared = _SharedCredentialState(store.credential_provider)
-            entries_store = _clone_store_with_prefix(store, None, shared)
-            return _OpenedCacheBackend(entries_store, shared)
+            from tilebox.storage.location_stores import (  # noqa: PLC0415
+                SharedCredentialState,
+                StoreCredentialProvider,
+                clone_store_with_prefix,
+            )
+
+            if isinstance(store.credential_provider, StoreCredentialProvider):
+                return _OpenedCacheBackend(store)
+            shared = SharedCredentialState(store.credential_provider)
+            entries_store = clone_store_with_prefix(store, None, credential_provider=shared.for_store())
+            return _OpenedCacheBackend(entries_store)
 
         return _OpenedCacheBackend(store)
 
@@ -600,7 +470,7 @@ class _CacheRegistry:
         sync_views: dict[str, CacheView] = {}
         async_views: dict[str, AsyncCacheView] = {}
         for name, cfg in self._definitions.items():
-            job_root = _job_root_prefix(cfg.prefix, job_id, name)
+            job_root = _job_root_prefix(_target_prefix(cfg.target), job_id, name)
             sync_views[name] = CacheView(self, name, job_id, job_root)
             async_views[name] = AsyncCacheView(self, name, job_id, job_root)
         return MappingProxyType(sync_views), MappingProxyType(async_views)

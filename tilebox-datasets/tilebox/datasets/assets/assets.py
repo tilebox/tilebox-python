@@ -1,6 +1,5 @@
 """Semantic asset metadata authoring, compilation, and resolution."""
 
-import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, is_dataclass, replace
 from dataclasses import field as dataclass_field
@@ -9,12 +8,12 @@ from enum import StrEnum
 from math import isnan
 from types import MappingProxyType
 from typing import Any, Literal, NotRequired, TypedDict, TypeVar, cast, overload
-from urllib.parse import unquote
 
 import numpy as np
 import xarray as xr
 from protobuf import Message
 
+from _tilebox.storage_uri import parse_tbx_uri
 from tilebox.datasets.lazy import LazyMessage
 from tilebox.datasets.stac.v1.asset_metadata_pb import (
     ClassificationBitField,
@@ -58,7 +57,6 @@ from tilebox.datasets.stac.v1.storage_pb import Storage, StorageScheme
 _ASSETS_MESSAGE_NAME = "datasets.stac.v1.Assets"
 _STORAGE_MESSAGE_NAME = "datasets.stac.v1.Storage"
 _AUTHENTICATION_MESSAGE_NAME = "datasets.stac.v1.Authentication"
-_STORAGE_SLUG_RE = re.compile(r"[A-Za-z0-9-]{1,100}")
 _EMPTY_MAPPING: Mapping[str, Any] = MappingProxyType({})
 _NO_COMMON = object()
 _MessageT = TypeVar("_MessageT", bound=Message[Any])
@@ -550,33 +548,6 @@ def _validate_asset(asset: Asset) -> None:
     _canonical_roles(asset.roles, asset.key)
 
 
-def _validate_storage_object_path(path: str) -> None:
-    """Validate a bucket-relative object key for a ``tbx://`` asset location."""
-    if (
-        not path
-        or path.startswith("/")
-        or "://" in path
-        or "\x00" in path
-        or any(part in {".", ".."} for part in path.split("/"))
-    ):
-        raise ValueError("expected a bucket-relative object path")
-
-
-def _validate_tbx_href(href: str) -> None:
-    """Validate the authority and relative path of a ``tbx://`` href."""
-    if any(ch in href for ch in ("?", "#", "\r", "\n", "\t")):
-        raise ValueError("tbx:// location must use tbx://<slug>/<path> without credentials, port, query, or fragment")
-    scheme, sep, rest = href.partition("://")
-    if not sep or scheme.lower() != "tbx":
-        raise ValueError("tbx:// location must use tbx://<slug>/<path>")
-    slug, slash, raw_path = rest.partition("/")
-    if not slug or not _STORAGE_SLUG_RE.fullmatch(slug):
-        raise ValueError("tbx:// location requires a valid storage location slug (1-100 letters, digits, or hyphens)")
-    if not slash:
-        raise ValueError("tbx:// location requires a bucket-relative object path")
-    _validate_storage_object_path(unquote(raw_path))
-
-
 def _validate_asset_location(location: object, asset_key: str, alternate_key: str | None = None) -> None:
     """Validate a user-supplied asset location and its href."""
     label = "primary" if alternate_key is None else f"alternate {alternate_key!r}"
@@ -587,7 +558,7 @@ def _validate_asset_location(location: object, asset_key: str, alternate_key: st
         raise ValueError(f"asset {asset_key!r} {label} location href cannot be empty")
     scheme, sep, _ = href.partition(":")
     if sep and scheme.lower() == "tbx":
-        _validate_tbx_href(href)
+        parse_tbx_uri(href)
         if isinstance(location, AssetLocation) and (location.storage_schemes or location.authentication_schemes):
             raise ValueError(
                 f"asset {asset_key!r} {label} tbx:// location cannot specify STAC storage or authentication schemes"
