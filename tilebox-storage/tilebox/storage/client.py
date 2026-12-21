@@ -16,7 +16,17 @@ from _tilebox.client import AsyncConnection, Transport
 from _tilebox.uuid import must_uuid_to_uuid_message, uuid_message_to_uuid
 from tilebox.errors import AuthenticationError, NotFoundError
 from tilebox.query import Pagination
-from tilebox.storage.data import StorageLocation, StorageSubscriptionEvent
+from tilebox.storage.data import (
+    LifecycleRuleLike,
+    PresignedURL,
+    StorageLocation,
+    StorageRegionLike,
+    StorageSubscriptionEvent,
+    _build_create_location_request,
+    _build_delete_location_request,
+    _build_presigned_url_request,
+    _build_update_location_request,
+)
 from tilebox.storage.objects import (
     AssetAccessPolicy,
     AssetResolver,
@@ -195,6 +205,8 @@ class _AsyncLocationBackend(Protocol):
     ) -> "ObjectStore": ...
 
     async def _open_read_obstore(self, location: str | UUID) -> "ObjectStore": ...
+
+    async def _create_presigned_url(self, location: str | UUID, key: str) -> PresignedURL: ...
 
     async def _slug_for(self, location: str | UUID) -> str: ...
 
@@ -429,6 +441,19 @@ class AsyncLocationStorage:
         await obstore.put_async(store, key, Path(source), attributes=attributes, mode=mode)
         return tbx_uri(await self._client._slug_for(self._location), key)  # noqa: SLF001
 
+    async def create_presigned_url(self, path: str | PurePosixPath) -> PresignedURL:
+        """Create a short-lived read-only HTTPS GET URL for the object at `path`.
+
+        Args:
+            path: Relative POSIX object key or matching `tbx://` URI within this location and prefix.
+
+        Returns:
+            `PresignedURL` containing the HTTPS GET URL and its expiration time (or `None` for
+            unsigned anonymous locations).
+        """
+        key = await self._resolve_key(path)
+        return await self._client._create_presigned_url(self._location, key)  # noqa: SLF001
+
 
 class Client:
     """Asynchronous client for saved Tilebox storage locations and dataset assets (`client.assets`).
@@ -471,6 +496,18 @@ class Client:
         self._location_slugs[location_id] = slug
         self._location_ids[slug] = location_id
 
+    def _evict_location_cache(self, slug: str, location_id: UUID | None = None) -> None:
+        cached_id = self._location_ids.pop(slug, None)
+        keys_to_drop: set[str | UUID] = {slug}
+        for loc_id in (cached_id, location_id):
+            if loc_id is not None:
+                self._location_slugs.pop(loc_id, None)
+                keys_to_drop.add(loc_id)
+        for cache_key in [k for k in self._location_stores if k[0] in keys_to_drop]:
+            self._location_stores.pop(cache_key, None)
+        for pref_key in [k for k in self._prefixed_stores if k[0] in keys_to_drop]:
+            self._prefixed_stores.pop(pref_key, None)
+
     def _alias_keys(self, location: str | UUID) -> tuple[str | UUID, ...]:
         if isinstance(location, UUID):
             slug = self._location_slugs.get(location)
@@ -506,6 +543,11 @@ class Client:
             `AsyncLocationStorage` bound to `location` at its bucket root.
         """
         return AsyncLocationStorage(self, location)
+
+    @property
+    def default(self) -> AsyncLocationStorage:
+        """Lazy `AsyncLocationStorage` handle scoped to the organization's automatic `"default"` location."""
+        return self["default"]
 
     @property
     def assets(self) -> AssetClient:
@@ -545,6 +587,103 @@ class Client:
         loc = StorageLocation.from_message(await self._service.get_storage_location(request))
         self._record_location_identity(loc.id, loc.slug)
         return loc
+
+    async def create_location(
+        self,
+        slug: str,
+        *,
+        name: str | None = None,
+        region: StorageRegionLike | None = None,
+        default_prefix: str | None = None,
+        lifecycle_rules: Sequence[LifecycleRuleLike] | None = None,
+    ) -> StorageLocation:
+        """Provision a new Tilebox-hosted storage location.
+
+        Args:
+            slug: URL-safe slug (1-100 letters, digits, or hyphens) used to address the location in
+                API calls and `tbx://` URIs. Cannot be `"default"`.
+            name: Optional human-readable display name. Defaults to `slug`.
+            region: Geographic region for the bucket (`StorageRegion` or region string such as
+                `"eu-central"`, `"us-east"`, `"us-west"`, `"ap-southeast"`, `"ap-northeast"`).
+                Omit to use the server default (`"eu-central"`).
+            default_prefix: Optional starting folder for browsing.
+            lifecycle_rules: Optional automatic object expiration rules (`LifecycleRule` objects or
+                `{"prefix": "...", "expiration_days": N}` dicts).
+
+        Returns:
+            Provisioned `StorageLocation` metadata.
+
+        Raises:
+            ValueError: If `slug`, `name`, `region`, or any lifecycle rule is invalid.
+        """
+        request = _build_create_location_request(
+            slug,
+            name=name,
+            region=region,
+            default_prefix=default_prefix,
+            lifecycle_rules=lifecycle_rules,
+        )
+        loc = StorageLocation.from_message(await self._service.create_storage_location(request))
+        self._record_location_identity(loc.id, loc.slug)
+        return loc
+
+    async def update_location(
+        self,
+        location: str | StorageLocation,
+        *,
+        name: str | None = None,
+        default_prefix: str | None = None,
+        lifecycle_rules: Sequence[LifecycleRuleLike] | None = None,
+    ) -> StorageLocation:
+        """Update a storage location's display name or hosted bucket settings.
+
+        Updating `name` alone works on any storage location. Supplying `default_prefix` or
+        `lifecycle_rules` updates a Tilebox-hosted storage location (pass `default_prefix=""` to
+        clear the browsing folder, or `lifecycle_rules=[]` to clear all expiration rules).
+
+        Args:
+            location: Storage location slug or `StorageLocation` object to update.
+            name: New display name. Leaves the current name unchanged when `None`.
+            default_prefix: New browsing folder prefix, `""` to clear, or `None` to keep unchanged.
+            lifecycle_rules: New expiration rules, `[]` to clear all rules, or `None` to keep unchanged.
+
+        Returns:
+            Updated `StorageLocation` metadata.
+
+        Raises:
+            ValueError: If no update fields are supplied or any argument is invalid.
+        """
+        request = _build_update_location_request(
+            location,
+            name=name,
+            default_prefix=default_prefix,
+            lifecycle_rules=lifecycle_rules,
+        )
+        loc = StorageLocation.from_message(await self._service.update_storage_location(request))
+        self._record_location_identity(loc.id, loc.slug)
+        return loc
+
+    async def delete_location(self, location: str | StorageLocation) -> None:
+        """Delete a saved storage location.
+
+        Deleting a Tilebox-hosted location permanently deletes the bucket and all of its contents.
+        Deleting a connected customer-owned location disconnects it from Tilebox without deleting
+        cloud resources. The `"default"` location cannot be deleted.
+
+        Args:
+            location: Storage location slug or `StorageLocation` object to delete.
+
+        Raises:
+            ValueError: If `location` is `"default"` or has an invalid slug.
+        """
+        request = _build_delete_location_request(location)
+        await self._service.delete_storage_location(request)
+        self._evict_location_cache(request.slug, location.id if isinstance(location, StorageLocation) else None)
+
+    async def _create_presigned_url(self, location: str | UUID, key: str) -> PresignedURL:
+        request = _build_presigned_url_request(location, key)
+        response = await self._service.create_storage_object_url(request)
+        return PresignedURL.from_message(response)
 
     def _cached_slug(self, location: UUID) -> str | None:
         return self._location_slugs.get(location)
@@ -782,3 +921,19 @@ class Client:
         """
         slug, path = parse_tbx_uri(uri)
         return await self[slug].upload(path, source, content_type=content_type, overwrite=overwrite)
+
+    async def create_presigned_url(self, uri: str) -> PresignedURL:
+        """Create a short-lived read-only HTTPS GET URL for a `tbx://<slug>/<path>` object.
+
+        Args:
+            uri: Tilebox storage URI (`"tbx://<slug>/<path>"`).
+
+        Returns:
+            `PresignedURL` containing the HTTPS GET URL and its expiration time (or `None` for
+            unsigned anonymous locations).
+
+        Raises:
+            ValueError: If `uri` is not a valid `tbx://` URI.
+        """
+        slug, path = parse_tbx_uri(uri)
+        return await self[slug].create_presigned_url(path)

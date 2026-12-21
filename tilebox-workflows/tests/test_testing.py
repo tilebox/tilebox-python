@@ -601,3 +601,22 @@ def test_storage_event_task_once_runs_in_test_runner() -> None:
     # InMemoryJobClient.submit also accepts StorageEventTask.once("tbx://...")
     submitted = test_runner.jobs.submit("backfill", ProcessUpload().once("tbx://scene-archive/2026/a.txt"))
     assert submitted.state == JobState.SUBMITTED
+
+
+def test_in_memory_storage_default_and_presigned_urls() -> None:
+    class PresignTask(Task):
+        async def execute(self, context: ExecutionContext) -> None:
+            uri = context.storage.default.write_bytes("outputs/result.txt", b"ok")
+            sync_url = context.storage.create_presigned_url(uri)
+            async_url = await context.aio.storage.default.dir("outputs").create_presigned_url("result.txt")
+            assert sync_url.url == async_url.url
+            assert sync_url.url == "https://in-memory.tilebox.invalid/default/outputs/result.txt"
+            assert sync_url.expires_at is not None
+            context.cache["url"] = sync_url.url
+
+    storage = InMemoryStorage()
+    test_runner = TestRunner(storage=storage)
+    job = test_runner.run_job(PresignTask())
+    assert job.state == JobState.COMPLETED
+    assert job.cache.get("url", type=str) == "https://in-memory.tilebox.invalid/default/outputs/result.txt"
+    assert storage.default.read_bytes("outputs/result.txt") == b"ok"

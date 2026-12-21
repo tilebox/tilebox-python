@@ -119,6 +119,24 @@ class _ReversingCodec:
         return msgspec.json.decode(data[::-1], type=target_type)
 
 
+def test_runner_default_hosted_cache() -> None:
+    runner_default = Runner()
+    assert runner_default.caches == {"default": Cache("tbx://default/cache", codec="msgspec")}
+    assert runner_default.cache == Cache("tbx://default/cache")
+
+    runner_disabled = Runner(cache=None)
+    assert runner_disabled.caches == {}
+    assert runner_disabled.cache is None
+
+    runner_named_only = Runner(caches={"scratch": "tbx://scratch/tmp"})
+    assert runner_named_only.caches == {"scratch": Cache("tbx://scratch/tmp")}
+    assert runner_named_only.cache is None
+
+    runner_empty_named = Runner(caches={})
+    assert runner_empty_named.caches == {}
+    assert runner_empty_named.cache is None
+
+
 def test_cache_config_validation_and_normalization() -> None:
     store = MemoryStore()
     loc_id = uuid4()

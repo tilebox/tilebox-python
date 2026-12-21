@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator, Mapping
+from datetime import UTC, datetime, timedelta
 from os import PathLike
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Self, TypeVar
+from urllib.parse import quote
 from uuid import UUID, uuid5
 
 from tilebox.storage.client import AssetClient as AsyncAssetClient
 from tilebox.storage.client import AsyncLocationStorage
+from tilebox.storage.data import PresignedURL
 from tilebox.storage.objects import (
     AssetAccessPolicy,
     parse_tbx_store_uri,
@@ -143,6 +146,13 @@ class _StoreBacking:
                     return LocalStore(target_dir, mkdir=False, automatic_cleanup=True)
             return None
 
+    def create_presigned_url(self, location: str | UUID, key: str) -> PresignedURL:
+        slug = self.slug_for(location)
+        return PresignedURL(
+            url=f"https://in-memory.tilebox.invalid/{quote(slug, safe='')}/{quote(key, safe='/')}",
+            expires_at=datetime.now(UTC) + timedelta(minutes=15),
+        )
+
     @property
     def opened(self) -> tuple[tuple[str | UUID, bool | None], ...]:
         with self._lock:
@@ -180,6 +190,9 @@ class AsyncInMemoryStorage:
     async def _open_read_obstore(self, location: str | UUID) -> ObjectStore:
         return self._backing.open_read_obstore(location)
 
+    async def _create_presigned_url(self, location: str | UUID, key: str) -> PresignedURL:
+        return self._backing.create_presigned_url(location, key)
+
     def _cached_slug(self, location: UUID) -> str | None:
         return self._backing.slug_for(location)
 
@@ -188,6 +201,11 @@ class AsyncInMemoryStorage:
 
     def __getitem__(self, location: str | UUID) -> AsyncLocationStorage:
         return AsyncLocationStorage(self, location)
+
+    @property
+    def default(self) -> AsyncLocationStorage:
+        """Lazy `AsyncLocationStorage` handle scoped to the `"default"` storage location."""
+        return self["default"]
 
     @property
     def assets(self) -> AsyncAssetClient:
@@ -255,6 +273,10 @@ class AsyncInMemoryStorage:
         slug, path = parse_tbx_uri(uri)
         return await self[slug].upload(path, source, content_type=content_type, overwrite=overwrite)
 
+    async def create_presigned_url(self, uri: str) -> PresignedURL:
+        slug, path = parse_tbx_uri(uri)
+        return await self[slug].create_presigned_url(path)
+
     async def close(self) -> None:
         pass
 
@@ -307,11 +329,19 @@ class InMemoryStorage:
     def _open_read_obstore(self, location: str | UUID) -> ObjectStore:
         return self._backing.open_read_obstore(location)
 
+    def _create_presigned_url(self, location: str | UUID, key: str) -> PresignedURL:
+        return self._backing.create_presigned_url(location, key)
+
     def _slug_for(self, location: str | UUID) -> str:
         return self._backing.slug_for(location)
 
     def __getitem__(self, location: str | UUID) -> LocationStorage:
         return LocationStorage(self, location)
+
+    @property
+    def default(self) -> LocationStorage:
+        """Lazy `LocationStorage` handle scoped to the `"default"` storage location."""
+        return self["default"]
 
     @property
     def aio(self) -> AsyncInMemoryStorage:
@@ -373,6 +403,10 @@ class InMemoryStorage:
     ) -> str:
         slug, path = parse_tbx_uri(uri)
         return self[slug].upload(path, source, content_type=content_type, overwrite=overwrite)
+
+    def create_presigned_url(self, uri: str) -> PresignedURL:
+        slug, path = parse_tbx_uri(uri)
+        return self[slug].create_presigned_url(path)
 
     def exists(self, uri: str) -> bool:
         """Return whether an object exists at ``uri`` (`tbx://<slug>/<path>`) without mutating ``opened``."""

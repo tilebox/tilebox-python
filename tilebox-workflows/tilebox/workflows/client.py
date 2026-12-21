@@ -15,7 +15,7 @@ from tilebox.storage import Client as StorageClient
 from tilebox.storage.aio import Client as AsyncStorageClient
 from tilebox.storage.proto.workflows.v1.storage_location_connect import StorageLocationServiceClientSync
 from tilebox.workflows.automations.client import AutomationClient
-from tilebox.workflows.cache import CacheLike, JobCache
+from tilebox.workflows.cache import _UNSET, CacheLike, JobCache
 from tilebox.workflows.clusters.client import ClusterClient, ClusterSlugLike, to_cluster_slug
 from tilebox.workflows.data import (
     RunnerContext,
@@ -153,7 +153,7 @@ class Client:
         self,
         cluster: ClusterSlugLike | None = None,
         tasks: list[type[Task]] | None = None,
-        cache: CacheLike | JobCache | None = None,
+        cache: CacheLike | JobCache | None = _UNSET,
         context: type[RunnerContext] | None = None,
         *,
         caches: Mapping[str, CacheLike] | None = None,
@@ -168,7 +168,9 @@ class Client:
             cluster: Target cluster or slug. Uses the account's default cluster when `None`.
             tasks: `Task` subclasses this runner can execute.
             cache: Default job cache (`Cache(...)`, `"tbx://<slug>[/<prefix>]"` URI, storage location UUID, local `Path`,
-                or `obstore` store). Mutually exclusive with `caches`. Legacy `JobCache` is deprecated.
+                or `obstore` store). Defaults lazily to `"tbx://default/cache"` when both `cache` and `caches` are
+                omitted; pass `None` to disable the default cache. Mutually exclusive with `caches`. Legacy `JobCache`
+                is deprecated.
             context: Custom `RunnerContext` subclass instantiated once per runner for shared
                 resources. Defaults to `RunnerContext`.
             caches: Named job cache configurations keyed by cache name. Mutually exclusive with `cache`.
