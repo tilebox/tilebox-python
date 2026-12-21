@@ -217,8 +217,10 @@ def _reproject_array(  # noqa: C901, PLR0913
             **warp_kwargs,
         )
     elif mask is not None:
-        alpha_max = np.iinfo(work_dtype).max if np.issubdtype(work_dtype, np.integer) else 1.0
-        alpha_in = np.where(mask, work_dtype.type(alpha_max), work_dtype.type(0))[np.newaxis, :, :]
+        # Use 255 for all working dtypes (bool/int8 are widened to uint8/int16 above) with explicit
+        # SRC_ALPHA_MAX/DST_ALPHA_MAX so GDAL scales every dtype uniformly and avoids float64->uint64
+        # saturation UB on x86_64 when warping 2**64 - 1 through GDALWarpKernel.
+        alpha_in = np.where(mask, work_dtype.type(255), work_dtype.type(0))[np.newaxis, :, :]
         src_with_alpha = np.concatenate([work_src, alpha_in], axis=0)
         dst_with_alpha = np.zeros((bands + 1, *dst_shape), dtype=work_dtype)
         rasterio_warp.reproject(
@@ -226,6 +228,8 @@ def _reproject_array(  # noqa: C901, PLR0913
             dst_with_alpha,
             src_alpha=bands + 1,
             dst_alpha=bands + 1,
+            SRC_ALPHA_MAX=255,
+            DST_ALPHA_MAX=255,
             **warp_kwargs,
         )
         work_dst = np.where(
