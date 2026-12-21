@@ -28,16 +28,24 @@ dependencies = [
     "aiofile>=3.8",
     "obstore>=0.11.1",
     "boto3>=1.40.2",
-    "async-geotiff",
+    "async-geotiff>=0.6.0",
     "pyproj>=3.4",
+]
+
+[project.optional-dependencies]
+geospatial = [
+    "odc-geo>=0.5",
+    "rasterio>=1.4.3",
 ]
 
 [dependency-groups]
 dev = [
     "hypothesis>=6.112.1",
+    "odc-geo>=0.5",
     "pytest-asyncio>=0.24.0",
     "pytest-cov>=5.0.0",
     "pytest>=8.3.2",
+    "rasterio>=1.4.3",
 ]
 
 [project.urls]

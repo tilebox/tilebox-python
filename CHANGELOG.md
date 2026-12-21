@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `tilebox-storage`: Added `storage[location]` (`LocationStorage` and `AsyncLocationStorage`) with `.dir()`, `.uri()`,
   and prefix-scoped `open_obstore()`, plus `parse_tbx_uri()` and `tbx_uri()` helpers for `tbx://<slug>/<path>` URIs.
+- `tilebox-storage`: Added `window_from_slices()`, `geobox_overlap()`, `overlap_with_geobox()` (with
+  `GeoTIFFOverlap.read()`), and `read_geobox()` in `tilebox.storage.geotiff` for overview-aware COG overlap
+  calculation and reprojection onto a target `GeoBox`, along with the optional `tilebox-storage[geospatial]` extra.
 
 ### Changed
 
