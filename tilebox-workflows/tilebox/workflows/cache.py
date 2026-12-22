@@ -543,8 +543,7 @@ class CacheGroup:
     def __delitem__(self, key: str) -> None:
         """Delete a cache entry.
 
-        Raises ``KeyError`` if the store reports the key as missing (S3-compatible stores treat missing-key deletes
-        as idempotent no-ops).
+        Deleting a missing key is an idempotent no-op across all backends.
         """
         import obstore  # noqa: PLC0415
 
@@ -554,7 +553,7 @@ class CacheGroup:
             obstore.delete(store, path)
         except Exception as err:
             if _is_missing_error(store, path, err):
-                raise KeyError(key) from None
+                return
             raise
 
     @overload
@@ -765,14 +764,12 @@ class AsyncCacheGroup:
     async def delete(self, key: str) -> None:
         """Delete a cache entry asynchronously.
 
-        S3-compatible object stores treat deleting a missing key as a no-op; backends that report
-        missing keys (such as local or memory stores) raise `KeyError`.
+        Deleting a missing key is an idempotent no-op across all backends.
 
         Args:
             key: Clean relative POSIX key path within this group.
 
         Raises:
-            KeyError: If the backing store reports that `key` does not exist.
             ValueError: If `key` is empty or not a valid relative POSIX path.
         """
         import obstore  # noqa: PLC0415
@@ -783,7 +780,7 @@ class AsyncCacheGroup:
             await obstore.delete_async(store, path)
         except Exception as err:
             if _is_missing_error(store, path, err):
-                raise KeyError(key) from None
+                return
             raise
 
     @overload
