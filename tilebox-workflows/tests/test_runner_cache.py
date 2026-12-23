@@ -470,21 +470,18 @@ def test_date_partitioned_key_layout_and_groups(tmp_path: Path) -> None:
     assert list(mem_cache.keys()) == ["scene"]
     assert list(mem_cache.groups()) == ["scene"]
 
-    # LocalStore file-as-parent and directory-as-entry behave as missing, not GenericError
+    # LocalStore file-as-parent and directory-as-entry behave as missing (idempotent delete, not GenericError)
     assert "scene/summary/below_file" not in cache
     with pytest.raises(KeyError):
         _ = cache["scene/summary/below_file"]
-    with pytest.raises(KeyError):
-        del cache["scene/summary/below_file"]
-    with pytest.raises(KeyError):
-        del cache["scene"]
+    del cache["scene/summary/below_file"]
+    del cache["scene"]
     assert list(cache.group("top/sub").keys()) == []
     assert list(cache.group("top/sub").groups()) == []
 
     del scene["summary"]
     assert "summary" not in scene
-    with pytest.raises(KeyError):
-        del scene["summary"]
+    del scene["summary"]  # idempotent on missing key
 
 
 def test_date_overflow_and_key_validation(tmp_path: Path) -> None:
@@ -612,10 +609,8 @@ async def test_sync_and_async_cache_parity(tmp_path: Path) -> None:
 
     await async_cache.delete("root_key")
     assert "root_key" not in sync_cache
-    with pytest.raises(KeyError):
-        await async_cache.delete("root_key")
-    with pytest.raises(KeyError):
-        await async_cache.delete("scene")
+    await async_cache.delete("root_key")  # idempotent on missing key
+    await async_cache.delete("scene")  # directory-as-entry behaves as missing (no-op)
     assert [k async for k in async_cache.group("scene/summary/sub").keys()] == []  # noqa: SIM118
     assert [g async for g in async_cache.group("scene/summary/sub").groups()] == []
 
